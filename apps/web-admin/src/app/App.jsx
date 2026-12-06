@@ -68,7 +68,7 @@ const TABS = [
   { id: 'leave', path: '/nghi-phep', label: 'Nghỉ phép & Quỹ phép', icon: CalendarX },
   { id: 'holidays', path: '/ngay-nghi-cong-ty', label: 'Ngày nghỉ công ty', icon: CalendarDays },
   { id: 'settings', path: '/cau-hinh', label: 'Cấu hình nhóm', icon: Settings },
-  { id: 'personal-dm', path: '/bao-cao-dm', label: 'Báo cáo DM cá nhân', icon: Send },
+  { id: 'personal-dm', path: '/bao-cao-dm', label: 'Báo cáo & Thông báo tự động', icon: Send },
   { id: 'warehouse-config', path: '/kho/san-pham', label: 'Cấu hình kho & Sản phẩm', icon: Boxes },
   { id: 'access-codes', path: '/ma-kich-hoat', label: 'Mã kích hoạt giao việc', icon: KeyRound, needsSuperAdmin: true },
   { id: 'penalties', path: '/danh-muc-phat', label: 'Danh mục phạt', icon: AlertTriangle },
@@ -102,7 +102,7 @@ const SIDEBAR_SECTIONS = [
     icon: Settings,
     children: ['settings', 'warehouse-config', 'access-codes']
   },
-  { key: 'personal-dm', order: '8', label: 'Báo cáo tự động (DM)', icon: Send, tabId: 'personal-dm' },
+  { key: 'personal-dm', order: '8', label: 'Báo cáo & Thông báo tự động', icon: Send, tabId: 'personal-dm' },
   { key: 'penalties', order: '9', label: 'Phạt / Thưởng', icon: AlertTriangle, tabId: 'penalties' },
   {
     key: 'sales',

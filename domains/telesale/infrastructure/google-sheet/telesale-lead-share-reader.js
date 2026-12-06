@@ -136,8 +136,164 @@ export function createTelesaleLeadShareReader({ getDocById } = {}) {
         };
     }
 
+    /**
+     * Đọc bất kỳ tab Google Sheet nào từ URL (dùng cho chia số, chia ca, lịch trực, thông báo nhóm...).
+     */
+    async function readGenericSheetNotification({
+        sheetUrl,
+        displayDate = '',
+        title = '',
+        mode = 'AUTO_TODAY_ROW'
+    }) {
+        const parsed = parseGoogleSheetUrl(sheetUrl);
+        if (!parsed?.spreadsheetId) {
+            throw new Error('Link Google Sheet không hợp lệ. Vui lòng dán link dạng https://docs.google.com/spreadsheets/d/.../edit?gid=...');
+        }
+        if (!getDocById) {
+            throw new Error('Chưa kết nối tài khoản Google Service Account.');
+        }
+
+        const doc = await getDocById(parsed.spreadsheetId);
+        if (!doc) throw new Error('Không thể kết nối tới file Google Sheet này.');
+        await doc.loadInfo();
+
+        const sheet = (parsed.gid !== null && doc.sheetsById[parsed.gid])
+            ? doc.sheetsById[parsed.gid]
+            : doc.sheetsByIndex[0];
+
+        if (!sheet) {
+            throw new Error('Không tìm thấy trang tính (tab) trong file Google Sheet.');
+        }
+
+        const maxRows = Math.min(60, sheet.rowCount);
+        const maxCols = Math.min(16, sheet.columnCount);
+        await sheet.loadCells({
+            startRowIndex: 0,
+            endRowIndex: maxRows,
+            startColumnIndex: 0,
+            endColumnIndex: maxCols
+        });
+
+        const getRowValues = (r) => {
+            const arr = [];
+            for (let c = 0; c < maxCols; c++) {
+                arr.push(normText(sheet.getCell(r, c).formattedValue ?? sheet.getCell(r, c).value));
+            }
+            return arr;
+        };
+
+        // Tìm dòng tiêu đề (dòng đầu tiên có >= 2 ô khác rỗng)
+        let headerRowIdx = -1;
+        let headers = [];
+        for (let r = 0; r < Math.min(15, maxRows); r++) {
+            const vals = getRowValues(r);
+            const nonEmpty = vals.filter(Boolean).length;
+            if (nonEmpty >= 2) {
+                headerRowIdx = r;
+                headers = vals;
+                break;
+            }
+        }
+
+        const canonicalUrl = `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/edit?gid=${sheet.sheetId}#gid=${sheet.sheetId}`;
+        const headerTitle = title || `📢 THÔNG BÁO — ${sheet.title}${displayDate ? ` (${displayDate})` : ''}`;
+        const lines = [`<b>${escapeHtml(headerTitle)}</b>`];
+
+        if (headerRowIdx < 0) {
+            lines.push('', '<i>Trang tính chưa có dữ liệu.</i>', '', `📄 <a href="${canonicalUrl}">Xem file Google Sheet</a>`);
+            return { tabTitle: sheet.title, message: lines.join('\n'), sheetUrl: canonicalUrl };
+        }
+
+        // Tạo các biến thể ngày hôm nay để khớp linh hoạt (07/12/2026, 7/12/2026, 07/12, 7/12)
+        const dateVariants = new Set();
+        if (displayDate) {
+            dateVariants.add(displayDate);
+            const p = displayDate.split('/');
+            if (p.length === 3) {
+                const d = Number(p[0]);
+                const m = Number(p[1]);
+                const y = p[2];
+                dateVariants.add(`${d}/${m}/${y}`);
+                dateVariants.add(`${p[0]}/${p[1]}`);
+                dateVariants.add(`${d}/${m}`);
+            }
+        }
+
+        if (mode === 'TABLE_RANGE') {
+            lines.push('');
+            let count = 0;
+            for (let r = headerRowIdx + 1; r < maxRows && count < 25; r++) {
+                const vals = getRowValues(r);
+                const pairs = [];
+                for (let c = 0; c < maxCols; c++) {
+                    if (!vals[c]) continue;
+                    const h = headers[c];
+                    pairs.push(h ? `<b>${escapeHtml(h)}:</b> ${escapeHtml(vals[c])}` : escapeHtml(vals[c]));
+                }
+                if (pairs.length > 0) {
+                    lines.push(`• ${pairs.join(' | ')}`);
+                    count++;
+                }
+            }
+            if (count === 0) lines.push('<i>Chưa có dòng dữ liệu nào.</i>');
+        } else {
+            // AUTO_TODAY_ROW: tìm dòng khớp ngày hôm nay, fallback dòng đầu tiên sau header
+            let matchedRowIdx = -1;
+            for (let r = headerRowIdx + 1; r < maxRows; r++) {
+                const vals = getRowValues(r);
+                if (vals.some(v => dateVariants.has(v))) {
+                    matchedRowIdx = r;
+                    break;
+                }
+            }
+            if (matchedRowIdx < 0) {
+                for (let r = headerRowIdx + 1; r < maxRows; r++) {
+                    if (getRowValues(r).some(Boolean)) {
+                        matchedRowIdx = r;
+                        break;
+                    }
+                }
+            }
+
+            if (matchedRowIdx >= 0) {
+                const vals = getRowValues(matchedRowIdx);
+                lines.push('');
+                for (let c = 0; c < maxCols; c++) {
+                    if (!vals[c]) continue;
+                    const h = headers[c] || `Cột ${c + 1}`;
+                    if (vals[c].includes('\n')) {
+                        lines.push(`<b>${escapeHtml(h)}:</b>\n${escapeHtml(vals[c])}`);
+                    } else {
+                        lines.push(`• <b>${escapeHtml(h)}:</b> ${escapeHtml(vals[c])}`);
+                    }
+                }
+            } else {
+                lines.push('', '<i>Chưa có dữ liệu cho ngày hôm nay.</i>');
+            }
+        }
+
+        lines.push('', `📄 <a href="${canonicalUrl}">Xem file Google Sheet (${escapeHtml(sheet.title)})</a>`);
+        return {
+            tabTitle: sheet.title,
+            message: lines.join('\n'),
+            sheetUrl: canonicalUrl
+        };
+    }
+
     return {
         readTodayLeadShare,
+        readGenericSheetNotification,
         buildLeadShareMessage
     };
+}
+
+export function parseGoogleSheetUrl(url) {
+    const str = String(url || '').trim();
+    if (!str) return null;
+    const idMatch = str.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+    const spreadsheetId = idMatch ? idMatch[1] : (/^[a-zA-Z0-9-_]{20,}$/.test(str) ? str : null);
+    if (!spreadsheetId) return null;
+    const gidMatch = str.match(/[?&#]gid=(\d+)/);
+    const gid = gidMatch ? Number(gidMatch[1]) : null;
+    return { spreadsheetId, gid };
 }

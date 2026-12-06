@@ -78,6 +78,39 @@ export function registerPersonalDmReportRoutes({
         }
     });
 
+    // Gửi thử trực tiếp từ nháp (không cần bấm Lưu trước vẫn test được ngay)
+    app.post('/api/admin/personal-dm-reports/test-draft', authMiddleware, requireGeneral, async (req, res) => {
+        try {
+            const body = req.body || {};
+            const recipientId = String(body.recipient_telegram_id || '').trim();
+            if (!/^-?\d+$/.test(recipientId)) {
+                return res.status(400).json({ success: false, error: 'Telegram ID nơi nhận không hợp lệ.' });
+            }
+            const draftRule = {
+                id: null,
+                recipient_telegram_id: recipientId,
+                recipient_label: String(body.recipient_label || '').trim(),
+                source_group_id: String(body.source_group_id || '').trim(),
+                source_group_name: String(body.source_group_name || '').trim(),
+                report_type: String(body.report_type || 'telesale_team').trim(),
+                trigger_mode: String(body.trigger_mode || 'FIXED_TIME').trim(),
+                send_time: String(body.send_time || '19:00').trim(),
+                interval_days: Number(body.interval_days) || 1,
+                content_options: body.content_options || {},
+                is_active: true
+            };
+            const result = await personalDmReportService.executeRule(draftRule, { manual: true, force: true });
+            res.json({
+                success: true,
+                message: `Đã gửi thử báo cáo tới ${draftRule.recipient_label || recipientId} thành công!`,
+                result
+            });
+        } catch (err) {
+            console.error('[Personal DM API] Lỗi gửi thử nháp:', err.message || err);
+            res.status(500).json({ success: false, error: err.message || 'Gửi thử thất bại' });
+        }
+    });
+
     app.post('/api/admin/personal-dm-reports/:id/test', authMiddleware, requireGeneral, async (req, res) => {
         try {
             const rule = await personalDmReportService.getRuleById(req.params.id);

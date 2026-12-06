@@ -3,11 +3,12 @@
  * Hỗ trợ tùy chỉnh: ID Telegram nhận, Nhóm nguồn, Loại báo cáo, Nội dung, Thời gian & Tần suất.
  */
 
+import crypto from 'node:crypto';
 import { prepareConsolidatedTeamData, escapeHtml } from '../domain/telesale-messages.js';
 import { renderTeamTelesaleReportImage } from '../infrastructure/image/telesale-report-card-image.js';
 import { buildLeadShareMessage } from '../infrastructure/google-sheet/telesale-lead-share-reader.js';
 
-const VALID_REPORT_TYPES = new Set(['telesale_team', 'lead_share', 'branch_sales', 'attendance']);
+const VALID_REPORT_TYPES = new Set(['telesale_team', 'lead_share', 'sheet_sync', 'branch_sales', 'attendance']);
 const VALID_TRIGGER_MODES = new Set(['FIXED_TIME', 'AFTER_ALL_CHECKOUT']);
 const DEFAULT_LEAD_SHARE_SHEET_ID = '1kb3wyvfLGyU7AScGAvMRiSMZq8pvWVSkPNJJhdj9VHs';
 
@@ -118,6 +119,14 @@ export function createPersonalDmReportService({
             include_off_leave: Boolean(input.content_options?.include_off_leave),
             include_lead_share: Boolean(input.content_options?.include_lead_share),
             include_violations: input.content_options?.include_violations !== false,
+            sheet_url: String(input.content_options?.sheet_url || '').trim(),
+            sheet_title: String(input.content_options?.sheet_title || '').trim(),
+            sheet_mode: input.content_options?.sheet_mode === 'TABLE_RANGE' ? 'TABLE_RANGE' : 'AUTO_TODAY_ROW',
+            watch_sheet_changes: input.content_options?.watch_sheet_changes !== false,
+            watch_until_time: /^\d{2}:\d{2}$/.test(String(input.content_options?.watch_until_time || ''))
+                ? String(input.content_options.watch_until_time)
+                : '08:30',
+            _last_sent_hash: String(input.content_options?._last_sent_hash || ''),
             custom_note: String(input.content_options?.custom_note || '').trim()
         };
 
@@ -543,7 +552,7 @@ export function createPersonalDmReportService({
 
         if (!isManual) {
             if (!rule.is_active) return { sent: false, reason: 'inactive' };
-            if (rule.last_sent_date && String(rule.last_sent_date).slice(0, 10) === vn.dateStr) {
+            if (!options?.onlyIfChanged && rule.last_sent_date && String(rule.last_sent_date).slice(0, 10) === vn.dateStr) {
                 return { sent: false, reason: 'already_sent_today' };
             }
             const intervalDays = Math.max(1, Number(rule.interval_days) || 1);
@@ -565,13 +574,41 @@ export function createPersonalDmReportService({
             if (!allCheckedOut) return { sent: false, reason: 'waiting_checkout' };
         }
 
-        // Khóa chống gửi trùng giữa các worker
-        if (!isManual && typeof telesaleRepository?.acquireNotificationLock === 'function') {
+        // Khóa chống gửi trùng giữa các worker (bỏ qua khóa ngày khi đang quét thay đổi Sheet trước 08:30)
+        if (!isManual && !options?.onlyIfChanged && typeof telesaleRepository?.acquireNotificationLock === 'function') {
             const acquired = await telesaleRepository.acquireNotificationLock(`personal_dm_rule:${rule.id}:${vn.dateStr}`);
             if (!acquired) return { sent: false, reason: 'lock_exists' };
         }
 
-        if (rule.report_type === 'lead_share') {
+        let sentContentHash = '';
+
+        if (rule.report_type === 'sheet_sync') {
+            if (!leadShareReader?.readGenericSheetNotification) {
+                throw new Error('Chưa cấu hình module đọc Google Sheet.');
+            }
+            const sheetUrl = opts.sheet_url;
+            if (!sheetUrl) {
+                throw new Error('Vui lòng dán Link Google Sheet / Excel cần đồng bộ.');
+            }
+            const res = await leadShareReader.readGenericSheetNotification({
+                sheetUrl,
+                displayDate: vn.displayDate,
+                title: opts.sheet_title || '',
+                mode: opts.sheet_mode || 'AUTO_TODAY_ROW'
+            });
+            let msg = res.message;
+            if (opts.custom_note) msg = `📝 <i>${escapeHtml(opts.custom_note)}</i>\n\n${msg}`;
+            sentContentHash = crypto.createHash('sha256').update(msg).digest('hex');
+
+            if (options?.onlyIfChanged) {
+                if (opts._last_sent_hash && opts._last_sent_hash === sentContentHash) {
+                    return { sent: false, reason: 'unchanged' };
+                }
+                msg = `🔄 <b>CẬP NHẬT MỚI TỪ GOOGLE SHEET (${vn.timeStr})</b>\n\n${msg}`;
+            }
+
+            await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
+        } else if (rule.report_type === 'lead_share') {
             if (!leadShareReader) throw new Error('Chưa cấu hình module đọc Sheet Thông báo chia số.');
             const cfg = await telesaleRepository?.getFormConfig?.(groupId).catch(() => null);
             const sched = cfg?.schedule_settings || {};
@@ -583,6 +620,15 @@ export function createPersonalDmReportService({
             });
             let msg = buildLeadShareMessage(data);
             if (opts.custom_note) msg = `📝 <i>${escapeHtml(opts.custom_note)}</i>\n\n${msg}`;
+            sentContentHash = crypto.createHash('sha256').update(msg).digest('hex');
+
+            if (options?.onlyIfChanged) {
+                if (opts._last_sent_hash && opts._last_sent_hash === sentContentHash) {
+                    return { sent: false, reason: 'unchanged' };
+                }
+                msg = `🔄 <b>CẬP NHẬT THAY ĐỔI CHIA SỐ (${vn.timeStr})</b>\n\n${msg}`;
+            }
+
             await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
         } else if (rule.report_type === 'branch_sales') {
             let msg = await buildBranchSalesMessage(rule, vn);
@@ -675,12 +721,15 @@ export function createPersonalDmReportService({
             }
         }
 
-        if (!isManual) {
+        if (!isManual && rule.id) {
+            const nextOpts = sentContentHash
+                ? { ...(rule.content_options || {}), _last_sent_hash: sentContentHash }
+                : (rule.content_options || {});
             await pool.query(
                 `UPDATE personal_dm_report_rules
-                 SET last_sent_date = $1::date, last_sent_at = NOW(), updated_at = NOW()
-                 WHERE id = $2`,
-                [vn.dateStr, rule.id]
+                 SET last_sent_date = $1::date, last_sent_at = NOW(), content_options = $2::jsonb, updated_at = NOW()
+                 WHERE id = $3`,
+                [vn.dateStr, JSON.stringify(nextOpts), rule.id]
             );
         }
 
@@ -697,12 +746,24 @@ export function createPersonalDmReportService({
         const vn = getVnNowParts(now);
         const rules = await listRules();
         const activeRules = rules.filter(r => r.is_active);
+        const minuteNum = Number(vn.timeStr.split(':')[1]);
 
         for (const rule of activeRules) {
             try {
-                if (rule.last_sent_date && String(rule.last_sent_date).slice(0, 10) === vn.dateStr) {
+                const alreadySentToday = Boolean(rule.last_sent_date && String(rule.last_sent_date).slice(0, 10) === vn.dateStr);
+                const isSheetRule = rule.report_type === 'sheet_sync' || rule.report_type === 'lead_share';
+                const watchChanges = isSheetRule && rule.content_options?.watch_sheet_changes !== false;
+                const watchUntil = rule.content_options?.watch_until_time || '08:30';
+
+                // Nếu đã gửi hôm nay rồi và là lịch đồng bộ Sheet có bật tự quét trước 08:30:
+                // Quét lại mỗi 5 phút trong khung (send_time < now <= watchUntil), chỉ gửi nếu dữ liệu Sheet thay đổi.
+                if (alreadySentToday) {
+                    if (watchChanges && minuteNum % 5 === 0 && vn.timeStr > rule.send_time && vn.timeStr <= watchUntil) {
+                        await executeRule(rule, { onlyIfChanged: true, force: false, checkAllCheckedOut: false });
+                    }
                     continue;
                 }
+
                 if (rule.trigger_mode === 'AFTER_ALL_CHECKOUT') {
                     if (vn.timeStr === rule.send_time) {
                         await executeRule(rule, { checkAllCheckedOut: false });

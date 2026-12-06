@@ -20,6 +20,7 @@ const API_URL = import.meta.env.VITE_API_URL || '/api';
 const REPORT_TYPES = [
   { value: 'telesale_team', label: 'Team Telesale (PNG)' },
   { value: 'lead_share', label: 'Thông báo chia số' },
+  { value: 'sheet_sync', label: '📊 Đồng bộ Link Sheet/Excel (Chia số, Chia ca...)' },
   { value: 'branch_sales', label: 'Doanh số Cơ sở' },
   { value: 'attendance', label: 'Chấm công / Đi làm' }
 ];
@@ -90,8 +91,9 @@ export default function PersonalDmReportsManagement() {
   });
   const [defaultContent, setDefaultContent] = useState(DEFAULT_CONTENT);
 
-  // Thêm người mới & tìm nhóm
+  // Thêm người/nhóm mới & tìm nhóm
   const [showAddPerson, setShowAddPerson] = useState(false);
+  const [addTargetTab, setAddTargetTab] = useState('person'); // 'person' | 'group'
   const [contactSearch, setContactSearch] = useState('');
   const [manualId, setManualId] = useState('');
   const [manualLabel, setManualLabel] = useState('');
@@ -155,36 +157,50 @@ export default function PersonalDmReportsManagement() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Gom danh sách người nhận duy nhất từ các rules hiện có
+  // Gom danh sách nơi nhận duy nhất kèm danh sách tên nhóm đã gắn
   const recipientList = useMemo(() => {
+    const groupNameMap = new Map(groups.map(g => [String(g.telegram_group_id), g.group_name]));
     const map = new Map();
     for (const r of rules) {
       const id = String(r.recipient_telegram_id || '').trim();
       if (!id) continue;
       if (!map.has(id)) {
+        const isGroupTarget = id.startsWith('-') || groupNameMap.has(id);
+        const resolvedLabel = r.recipient_label && !r.recipient_label.startsWith('ID ')
+          ? r.recipient_label
+          : (groupNameMap.get(id) ? `Nhóm: ${groupNameMap.get(id)}` : (r.recipient_label || `ID ${id}`));
         map.set(id, {
           telegram_id: id,
-          label: r.recipient_label || `ID ${id}`,
+          label: resolvedLabel,
+          isGroup: isGroupTarget,
           count: 0,
-          activeCount: 0
+          activeCount: 0,
+          groupNames: []
         });
       }
       const entry = map.get(id);
       entry.count += 1;
       if (r.is_active !== false) entry.activeCount += 1;
+      const gName = r.source_group_name || groupNameMap.get(String(r.source_group_id)) || '';
+      if (gName && !entry.groupNames.includes(gName)) {
+        entry.groupNames.push(gName);
+      }
     }
-    // Nếu đang thêm người mới chưa lưu rule nào thì vẫn hiện trong danh sách bên trái
     if (selectedRecipientId && !map.has(String(selectedRecipientId))) {
-      map.set(String(selectedRecipientId), {
-        telegram_id: String(selectedRecipientId),
-        label: selectedRecipientLabel || `ID ${selectedRecipientId}`,
+      const id = String(selectedRecipientId);
+      const isGroupTarget = id.startsWith('-') || groupNameMap.has(id);
+      map.set(id, {
+        telegram_id: id,
+        label: selectedRecipientLabel || (groupNameMap.get(id) ? `Nhóm: ${groupNameMap.get(id)}` : `ID ${id}`),
+        isGroup: isGroupTarget,
         count: draftItems.length,
         activeCount: draftItems.filter(i => i.is_active !== false).length,
+        groupNames: Array.from(new Set(draftItems.map(i => i.source_group_name || groupNameMap.get(String(i.source_group_id))).filter(Boolean))),
         isNew: true
       });
     }
     return Array.from(map.values());
-  }, [rules, selectedRecipientId, selectedRecipientLabel, draftItems]);
+  }, [rules, groups, selectedRecipientId, selectedRecipientLabel, draftItems]);
 
   const handleSelectPerson = (person) => {
     if (dirty && !window.confirm('Bạn có thay đổi chưa lưu. Chuyển sang người khác sẽ bỏ qua thay đổi hiện tại?')) {
@@ -340,15 +356,31 @@ export default function PersonalDmReportsManagement() {
     }
   };
 
-  const handleTestSingleRule = async (ruleId) => {
-    if (!ruleId) {
-      setNotice({ type: 'error', text: 'Hãy bấm "Lưu cấu hình" trước khi gửi thử lịch mới thêm.' });
-      return;
-    }
-    setTestingId(ruleId);
+  const handleTestDraftOrRule = async (item, idx) => {
+    const testKey = item.id || `draft-${idx}`;
+    setTestingId(testKey);
     setNotice(null);
     try {
-      const res = await axios.post(`${API_URL}/admin/personal-dm-reports/${ruleId}/test`, {}, { headers: authHeader() });
+      let res;
+      if (item.id && !dirty) {
+        res = await axios.post(`${API_URL}/admin/personal-dm-reports/${item.id}/test`, {}, { headers: authHeader() });
+      } else {
+        res = await axios.post(
+          `${API_URL}/admin/personal-dm-reports/test-draft`,
+          {
+            recipient_telegram_id: selectedRecipientId,
+            recipient_label: selectedRecipientLabel,
+            source_group_id: item.source_group_id,
+            source_group_name: item.source_group_name,
+            report_type: item.report_type,
+            trigger_mode: item.trigger_mode,
+            send_time: item.send_time,
+            interval_days: item.interval_days,
+            content_options: item.content_options
+          },
+          { headers: authHeader() }
+        );
+      }
       setNotice({ type: 'success', text: res.data?.message || 'Đã gửi thử thành công!' });
     } catch (err) {
       setNotice({ type: 'error', text: err.response?.data?.error || 'Gửi thử thất bại.' });
@@ -389,10 +421,10 @@ export default function PersonalDmReportsManagement() {
         <div>
           <h1 className="text-lg font-bold text-slate-900 flex items-center gap-2">
             <Send className="h-5 w-5 text-blue-600" />
-            Báo Cáo Tự Động Theo Người Nhận (Trợ Lí Cá Nhân)
+            Báo Cáo &amp; Thông Báo Tự Động (Cá Nhân &amp; Nhóm)
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            Chọn người nhận bên trái → tích chọn các nhóm muốn theo dõi bên phải → bấm Lưu 1 lần. Tự động chống trùng lặp.
+            Chọn <b>Người nhận</b> hoặc <b>Nhóm Telegram</b> bên trái → tích chọn nhóm báo cáo / dán <b>Link Google Sheet</b> (chia số, chia ca...) bên phải → bấm Lưu 1 lần.
           </p>
         </div>
         <button
@@ -428,7 +460,7 @@ export default function PersonalDmReportsManagement() {
           <div className="border-b border-slate-100 px-4 py-3 flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wide text-slate-600 flex items-center gap-1.5">
               <Users className="h-4 w-4 text-blue-600" />
-              Người nhận ({recipientList.length})
+              Nơi nhận ({recipientList.length})
             </span>
             <button
               type="button"
@@ -436,36 +468,77 @@ export default function PersonalDmReportsManagement() {
               className="inline-flex items-center gap-1 rounded-lg bg-blue-600 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-blue-700"
             >
               <UserPlus className="h-3.5 w-3.5" />
-              <span>Thêm người</span>
+              <span>Thêm cá nhân / nhóm</span>
             </button>
           </div>
 
-          {/* Box thêm người nhanh (từ 43 nick hệ thống hoặc nhập ID) */}
+          {/* Box thêm nhanh Cá nhân hoặc Nhóm Telegram */}
           {showAddPerson && (
             <div className="border-b border-blue-100 bg-blue-50/60 p-3 space-y-2.5 text-xs">
+              <div className="grid grid-cols-2 gap-1 rounded-lg bg-white p-1 border border-blue-200">
+                <button
+                  type="button"
+                  onClick={() => { setAddTargetTab('person'); setContactSearch(''); }}
+                  className={`rounded-md py-1 text-[11px] font-bold transition ${
+                    addTargetTab === 'person' ? 'bg-blue-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  👤 Cá nhân ({contacts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setAddTargetTab('group'); setContactSearch(''); }}
+                  className={`rounded-md py-1 text-[11px] font-bold transition ${
+                    addTargetTab === 'group' ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  👥 Nhóm Telegram ({groups.length})
+                </button>
+              </div>
+
               <div className="relative">
                 <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2" />
                 <input
                   type="text"
                   value={contactSearch}
                   onChange={(e) => setContactSearch(e.target.value)}
-                  placeholder="Tìm tên nhân sự hoặc Telegram ID..."
+                  placeholder={addTargetTab === 'person' ? 'Tìm tên nhân sự hoặc ID...' : 'Tìm tên nhóm Telegram...'}
                   className="w-full rounded-lg border border-blue-200 bg-white pl-8 pr-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
                 />
               </div>
-              <div className="max-h-40 overflow-y-auto space-y-1">
-                {filteredContacts.slice(0, 15).map(c => (
-                  <button
-                    key={c.telegram_id}
-                    type="button"
-                    onClick={() => handleAddPerson(c.telegram_id, c.full_name)}
-                    className="w-full flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-left border border-slate-200 hover:border-blue-400 hover:bg-blue-50 transition"
-                  >
-                    <span className="font-semibold text-slate-800 truncate">{c.full_name}</span>
-                    <span className="font-mono text-[10px] text-slate-500 shrink-0 ml-2">{c.telegram_id}</span>
-                  </button>
-                ))}
-              </div>
+
+              {addTargetTab === 'person' ? (
+                <div className="max-h-40 overflow-y-auto space-y-1">
+                  {filteredContacts.slice(0, 15).map(c => (
+                    <button
+                      key={c.telegram_id}
+                      type="button"
+                      onClick={() => handleAddPerson(c.telegram_id, c.full_name)}
+                      className="w-full flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-left border border-slate-200 hover:border-blue-400 hover:bg-blue-50 transition"
+                    >
+                      <span className="font-semibold text-slate-800 truncate">👤 {c.full_name}</span>
+                      <span className="font-mono text-[10px] text-slate-500 shrink-0 ml-2">{c.telegram_id}</span>
+                    </button>
+                  ))}
+                </div>
+              ) : (
+                <div className="max-h-40 overflow-y-auto space-y-1">
+                  {groups
+                    .filter(g => !contactSearch.trim() || String(g.group_name || '').toLowerCase().includes(contactSearch.trim().toLowerCase()) || String(g.telegram_group_id || '').includes(contactSearch.trim()))
+                    .map(g => (
+                      <button
+                        key={g.telegram_group_id}
+                        type="button"
+                        onClick={() => handleAddPerson(g.telegram_group_id, `Nhóm: ${g.group_name}`)}
+                        className="w-full flex items-center justify-between rounded-lg bg-white px-2.5 py-1.5 text-left border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50 transition"
+                      >
+                        <span className="font-semibold text-slate-800 truncate">👥 {g.group_name}</span>
+                        <span className="font-mono text-[10px] text-slate-500 shrink-0 ml-2">{g.telegram_group_id}</span>
+                      </button>
+                    ))}
+                </div>
+              )}
+
               <div className="border-t border-blue-200/70 pt-2 flex gap-1.5">
                 <input
                   type="text"
@@ -510,9 +583,25 @@ export default function PersonalDmReportsManagement() {
                       isSelected ? 'bg-blue-50 border-l-4 border-blue-600' : 'hover:bg-slate-50'
                     }`}
                   >
-                    <div className="min-w-0">
-                      <div className="text-sm font-bold text-slate-900 truncate">{person.label}</div>
-                      <div className="font-mono text-[11px] text-slate-500">ID: {person.telegram_id}</div>
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex items-center gap-1.5">
+                        <span className={`rounded px-1.5 py-0.5 text-[10px] font-bold shrink-0 ${
+                          person.isGroup ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800'
+                        }`}>
+                          {person.isGroup ? '👥 Nhóm' : '👤 Cá nhân'}
+                        </span>
+                        <span className="text-sm font-bold text-slate-900 truncate">{person.label}</span>
+                      </div>
+                      <div className="font-mono text-[10px] text-slate-400">ID: {person.telegram_id}</div>
+                      {person.groupNames?.length > 0 && (
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {person.groupNames.map(gn => (
+                            <span key={gn} className="rounded-md bg-slate-100 border border-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-700 truncate max-w-[180px]">
+                              {gn}
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold shrink-0 ${
                       person.count > 0 ? 'bg-blue-100 text-blue-800' : 'bg-slate-100 text-slate-500'
@@ -739,17 +828,15 @@ export default function PersonalDmReportsManagement() {
                                 </select>
 
                                 <div className="ml-auto flex items-center gap-1.5">
-                                  {item.id && (
-                                    <button
-                                      type="button"
-                                      onClick={() => handleTestSingleRule(item.id)}
-                                      disabled={testingId === item.id}
-                                      className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-1 font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
-                                    >
-                                      <Send className="h-3 w-3" />
-                                      <span>{testingId === item.id ? '...' : 'Gửi thử'}</span>
-                                    </button>
-                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTestDraftOrRule(item, idx)}
+                                    disabled={testingId === (item.id || `draft-${idx}`)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-blue-200 bg-blue-50 px-2.5 py-1 font-semibold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                                  >
+                                    <Send className="h-3 w-3" />
+                                    <span>{testingId === (item.id || `draft-${idx}`) ? 'Đang gửi...' : 'Gửi thử'}</span>
+                                  </button>
                                   {groupDrafts.length > 1 && (
                                     <button
                                       type="button"
@@ -761,6 +848,64 @@ export default function PersonalDmReportsManagement() {
                                     </button>
                                   )}
                                 </div>
+
+                                {/* Nếu chọn Đồng bộ từ Link Sheet/Excel -> hiện ô dán link ngay dưới */}
+                                {item.report_type === 'sheet_sync' && (
+                                  <div className="w-full pt-2 mt-1 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-12 gap-2">
+                                    <input
+                                      type="text"
+                                      value={item.content_options?.sheet_url || ''}
+                                      onChange={(e) => handleUpdateDraftIndex(idx, {
+                                        content_options: { ...(item.content_options || {}), sheet_url: e.target.value }
+                                      })}
+                                      placeholder="🔗 Dán Link Google Sheet (vd: https://docs.google.com/spreadsheets/d/.../edit?gid=...)"
+                                      className="sm:col-span-6 rounded-md border border-emerald-300 bg-emerald-50/40 px-2.5 py-1.5 text-[11px] focus:bg-white focus:border-emerald-500 focus:outline-none"
+                                    />
+                                    <input
+                                      type="text"
+                                      value={item.content_options?.sheet_title || ''}
+                                      onChange={(e) => handleUpdateDraftIndex(idx, {
+                                        content_options: { ...(item.content_options || {}), sheet_title: e.target.value }
+                                      })}
+                                      placeholder="Tiêu đề (vd: LỊCH CHIA CA / CHIA SỐ)"
+                                      className="sm:col-span-3 rounded-md border border-slate-200 bg-white px-2 py-1.5 text-[11px] focus:border-blue-500 focus:outline-none"
+                                    />
+                                    <select
+                                      value={item.content_options?.sheet_mode || 'AUTO_TODAY_ROW'}
+                                      onChange={(e) => handleUpdateDraftIndex(idx, {
+                                        content_options: { ...(item.content_options || {}), sheet_mode: e.target.value }
+                                      })}
+                                      className="sm:col-span-3 rounded-md border border-slate-200 bg-slate-50 px-2 py-1.5 text-[11px] font-medium text-slate-700"
+                                    >
+                                      <option value="AUTO_TODAY_ROW">Đọc dòng ngày hôm nay</option>
+                                      <option value="TABLE_RANGE">Đọc toàn bộ bảng</option>
+                                    </select>
+                                  </div>
+                                )}
+
+                                {(item.report_type === 'sheet_sync' || item.report_type === 'lead_share') && (
+                                  <div className="w-full flex flex-wrap items-center gap-2 text-[11px] text-emerald-900 bg-emerald-50/60 border border-emerald-200/70 rounded-md px-2.5 py-1.5 mt-1">
+                                    <label className="inline-flex items-center gap-1.5 cursor-pointer font-semibold">
+                                      <input
+                                        type="checkbox"
+                                        checked={item.content_options?.watch_sheet_changes !== false}
+                                        onChange={(e) => handleUpdateDraftIndex(idx, {
+                                          content_options: { ...(item.content_options || {}), watch_sheet_changes: e.target.checked }
+                                        })}
+                                        className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
+                                      />
+                                      <span>🔄 Tự động quét lại file Google Sheet mỗi 5 phút — gửi cập nhật ngay nếu có thay đổi trước</span>
+                                    </label>
+                                    <input
+                                      type="time"
+                                      value={item.content_options?.watch_until_time || '08:30'}
+                                      onChange={(e) => handleUpdateDraftIndex(idx, {
+                                        content_options: { ...(item.content_options || {}), watch_until_time: e.target.value }
+                                      })}
+                                      className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-bold text-emerald-900"
+                                    />
+                                  </div>
+                                )}
                               </div>
                             ))}
                           </div>
