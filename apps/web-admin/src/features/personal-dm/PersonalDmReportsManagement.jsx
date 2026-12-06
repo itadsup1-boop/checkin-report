@@ -111,13 +111,18 @@ export default function PersonalDmReportsManagement() {
       setContacts(res.data?.contacts || []);
 
       // Chọn sẵn người đầu tiên nếu chưa chọn ai
+      const fetchedGroups = res.data?.groups || [];
+      const fetchedContacts = res.data?.contacts || [];
       const targetId = keepRecipientId || selectedRecipientId || fetchedRules[0]?.recipient_telegram_id || '';
       if (targetId) {
         const personRules = fetchedRules.filter(r => String(r.recipient_telegram_id) === String(targetId));
+        const matchedGroup = fetchedGroups.find(g => String(g.telegram_group_id) === String(targetId));
+        const matchedContact = fetchedContacts.find(c => String(c.telegram_id) === String(targetId));
         setSelectedRecipientId(String(targetId));
         setSelectedRecipientLabel(
           personRules[0]?.recipient_label
-          || (res.data?.contacts || []).find(c => String(c.telegram_id) === String(targetId))?.full_name
+          || (matchedGroup ? `Nhóm: ${matchedGroup.group_name}` : null)
+          || matchedContact?.full_name
           || `ID ${targetId}`
         );
         setDraftItems(personRules.map(r => ({
@@ -236,29 +241,62 @@ export default function PersonalDmReportsManagement() {
   const handleAddPerson = (tgId, label) => {
     const cleanId = String(tgId || '').trim();
     if (!/^-?\d+$/.test(cleanId)) {
-      setNotice({ type: 'error', text: 'Telegram ID chỉ gồm chữ số (vd: 5491701007).' });
+      setNotice({ type: 'error', text: 'Telegram ID chỉ gồm chữ số (vd: 5491701007 hoặc -5575470750).' });
       return;
     }
     const existingRules = rules.filter(r => String(r.recipient_telegram_id) === cleanId);
+    const matchedGroup = groups.find(g => String(g.telegram_group_id) === cleanId);
+    const resolvedLabel = String(label || '').trim()
+      || existingRules[0]?.recipient_label
+      || (matchedGroup ? `Nhóm: ${matchedGroup.group_name}` : `ID ${cleanId}`);
+
     setSelectedRecipientId(cleanId);
-    setSelectedRecipientLabel(String(label || '').trim() || existingRules[0]?.recipient_label || `ID ${cleanId}`);
-    setDraftItems(existingRules.map(r => ({
-      id: r.id,
-      source_group_id: String(r.source_group_id),
-      source_group_name: r.source_group_name || '',
-      report_type: r.report_type || 'telesale_team',
-      trigger_mode: r.trigger_mode || 'FIXED_TIME',
-      send_time: r.send_time || '19:00',
-      interval_days: Number(r.interval_days) || 1,
-      is_active: r.is_active !== false,
-      content_options: { ...DEFAULT_CONTENT, ...(r.content_options || {}) },
-      last_sent_date: r.last_sent_date
-    })));
+    setSelectedRecipientLabel(resolvedLabel);
+
+    if (existingRules.length > 0) {
+      setDraftItems(existingRules.map(r => ({
+        id: r.id,
+        source_group_id: String(r.source_group_id),
+        source_group_name: r.source_group_name || '',
+        report_type: r.report_type || 'telesale_team',
+        trigger_mode: r.trigger_mode || 'FIXED_TIME',
+        send_time: r.send_time || '19:00',
+        interval_days: Number(r.interval_days) || 1,
+        is_active: r.is_active !== false,
+        content_options: { ...DEFAULT_CONTENT, ...(r.content_options || {}) },
+        last_sent_date: r.last_sent_date
+      })));
+      setDirty(false);
+    } else if (matchedGroup) {
+      // Nếu vừa thêm 1 Nhóm Telegram làm nơi nhận -> tự tích sẵn chính nhóm đó để hiện ngay ô dán Link Sheet & nút Gửi thử!
+      const inferredType = inferReportTypeForGroup(matchedGroup);
+      const isSheetOrLead = inferredType === 'lead_share' || inferredType === 'sheet_sync';
+      setDraftItems([{
+        id: null,
+        source_group_id: cleanId,
+        source_group_name: matchedGroup.group_name,
+        report_type: isSheetOrLead ? inferredType : 'sheet_sync',
+        trigger_mode: 'FIXED_TIME',
+        send_time: '07:00',
+        interval_days: 1,
+        is_active: true,
+        content_options: {
+          ...DEFAULT_CONTENT,
+          watch_sheet_changes: true,
+          watch_until_time: '08:30',
+          sheet_mode: 'AUTO_TODAY_ROW'
+        }
+      }]);
+      setDirty(true);
+    } else {
+      setDraftItems([]);
+      setDirty(false);
+    }
+
     setShowAddPerson(false);
     setManualId('');
     setManualLabel('');
     setContactSearch('');
-    setDirty(false);
     setNotice(null);
   };
 
@@ -335,6 +373,10 @@ export default function PersonalDmReportsManagement() {
 
   const handleSavePerson = async () => {
     if (!selectedRecipientId) return;
+    if (draftItems.length === 0) {
+      const okDelete = window.confirm(`Bạn đang bỏ chọn tất cả nhóm cho "${selectedRecipientLabel}". Xác nhận xóa toàn bộ lịch gửi của nơi nhận này?`);
+      if (!okDelete) return;
+    }
     setSaving(true);
     setNotice(null);
     try {
@@ -348,7 +390,7 @@ export default function PersonalDmReportsManagement() {
       );
       setNotice({ type: 'success', text: res.data?.message || 'Đã lưu cấu hình thành công!' });
       setDirty(false);
-      await loadData(selectedRecipientId);
+      await loadData(draftItems.length > 0 ? selectedRecipientId : null);
     } catch (err) {
       setNotice({ type: 'error', text: err.response?.data?.error || 'Lưu cấu hình thất bại.' });
     } finally {
