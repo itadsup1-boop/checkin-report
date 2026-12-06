@@ -996,8 +996,22 @@ export default function PersonalDmReportsManagement() {
                                         })}
                                         className="rounded border-emerald-400 text-emerald-600 focus:ring-emerald-500"
                                       />
-                                      <span>🔄 Tự động quét lại file Google Sheet mỗi 5 phút — gửi cập nhật ngay nếu có thay đổi trước</span>
+                                      <span>🔄 Tự động quét lại Sheet mỗi</span>
                                     </label>
+                                    <select
+                                      value={Number(item.content_options?.watch_interval_minutes) || 5}
+                                      onChange={(e) => handleUpdateDraftIndex(idx, {
+                                        content_options: { ...(item.content_options || {}), watch_interval_minutes: Number(e.target.value) }
+                                      })}
+                                      className="rounded border border-emerald-300 bg-white px-2 py-0.5 font-bold text-emerald-900"
+                                    >
+                                      <option value={1}>1 phút</option>
+                                      <option value={5}>5 phút</option>
+                                      <option value={10}>10 phút</option>
+                                      <option value={15}>15 phút</option>
+                                      <option value={30}>30 phút</option>
+                                    </select>
+                                    <span className="font-semibold">— gửi cập nhật ngay nếu có thay đổi trước</span>
                                     <input
                                       type="time"
                                       value={item.content_options?.watch_until_time || '08:30'}

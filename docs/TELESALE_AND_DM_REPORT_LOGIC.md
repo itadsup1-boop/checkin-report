@@ -38,13 +38,19 @@ Cập nhật: `2026-12-07`
 
 ---
 
-## 3. Trợ Lí Cá Nhân — Báo Cáo Tự Động DM Theo Người Nhận (`/bao-cao-dm`)
+## 3. Trợ Lí Cá Nhân — Báo Cáo & Thông Báo Tự Động Theo Cá Nhân & Nhóm (`/bao-cao-dm`)
 - Tên hiển thị bot trên Telegram: **`Trợ Lí Cá Nhân`** (đã gỡ nút Menu Button `📝 Điền Báo Cáo` cho các nick DM).
 - Bảng DB: `personal_dm_report_rules` (migration `v78_personal_dm_report_rules.sql`).
-- Giao diện Web Admin (`8. Báo cáo tự động (DM)` — `PersonalDmReportsManagement.jsx`):
-  - Quản lý theo **Người nhận** (cột trái chọn người từ danh sách 43 nick Telegram hệ thống hoặc thêm ID mới; cột phải tích chọn nhiều nhóm không trùng lặp).
-  - Hỗ trợ 4 loại báo cáo: `telesale_team` (PNG 2 bảng), `lead_share`, `branch_sales` (đọc JSONB `form_values`/`computed_values`), `attendance`.
-  - Hỗ trợ chế độ gửi: **`FIXED_TIME`** (đúng giờ) hoặc **`AFTER_ALL_CHECKOUT`** (ngay sau khi 100% nhân sự đi làm hôm nay đã check-out + giờ chốt dự phòng), tần suất `1 / 2 / 3 / 7` ngày.
+- Giao diện Web Admin (`8. Báo cáo & Thông báo tự động` — `PersonalDmReportsManagement.jsx`):
+  - Quản lý theo **Nơi nhận** (`👤 Cá nhân` từ 43 nick Telegram hệ thống hoặc `👥 Nhóm Telegram`, tự động giữ nguyên tên nhóm và hiển thị thẻ các nhóm nguồn đã tích chọn).
+  - Hỗ trợ 5 loại báo cáo:
+    1. `telesale_team` — Báo cáo Toàn Team Telesale (PNG 2 bảng, đồng bộ `BC Tele T12/26`)
+    2. `lead_share` — Thông báo chia số (`Thông báo chia số`, `gid=20261203`)
+    3. `sheet_sync` — Đồng bộ từ bất kỳ **Link Google Sheet / Excel** nào (chia số, chia ca, lịch trực... — chế độ `Đọc dòng ngày hôm nay` hoặc `Đọc toàn bộ bảng`)
+    4. `branch_sales` — Báo cáo Doanh số Cơ sở (đọc JSONB `form_values`/`computed_values`)
+    5. `attendance` — Báo cáo Chấm công / Đi làm
+  - Hỗ trợ **tự động quét lại Google Sheet** theo chu kỳ tự chọn (`1 / 5 / 10 / 15 / 30 phút`) đến giờ chốt (mặc định `08:30`): chỉ gửi tin `🔄 CẬP NHẬT MỚI TỪ GOOGLE SHEET` khi phát hiện thay đổi mã băm nội dung, không spam nếu không đổi.
+  - Hỗ trợ chế độ gửi: **`FIXED_TIME`** (đúng giờ) hoặc **`AFTER_ALL_CHECKOUT`** (ngay sau khi 100% nhân sự đi làm hôm nay đã check-out + giờ chốt dự phòng), tần suất `1 / 2 / 3 / 7` ngày, nút **`Gửi thử ngay`** hoạt động trực tiếp không cần lưu trước.
   - **Khối `🚨 CẢNH BÁO VI PHẠM QUY ĐỊNH & CƠ CHẾ`**: tự động quét `tk_penalties` hôm nay, nhân sự đi làm chưa nộp báo cáo, và nhân sự vi phạm cơ chế chia số từ tab `Thông báo chia số`.
 
 ---

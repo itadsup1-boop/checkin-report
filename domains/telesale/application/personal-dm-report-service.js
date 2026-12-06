@@ -123,6 +123,7 @@ export function createPersonalDmReportService({
             sheet_title: String(input.content_options?.sheet_title || '').trim(),
             sheet_mode: input.content_options?.sheet_mode === 'TABLE_RANGE' ? 'TABLE_RANGE' : 'AUTO_TODAY_ROW',
             watch_sheet_changes: input.content_options?.watch_sheet_changes !== false,
+            watch_interval_minutes: Math.max(1, Math.min(60, Number(input.content_options?.watch_interval_minutes) || 5)),
             watch_until_time: /^\d{2}:\d{2}$/.test(String(input.content_options?.watch_until_time || ''))
                 ? String(input.content_options.watch_until_time)
                 : '08:30',
@@ -755,10 +756,11 @@ export function createPersonalDmReportService({
                 const watchChanges = isSheetRule && rule.content_options?.watch_sheet_changes !== false;
                 const watchUntil = rule.content_options?.watch_until_time || '08:30';
 
-                // Nếu đã gửi hôm nay rồi và là lịch đồng bộ Sheet có bật tự quét trước 08:30:
-                // Quét lại mỗi 5 phút trong khung (send_time < now <= watchUntil), chỉ gửi nếu dữ liệu Sheet thay đổi.
+                // Nếu đã gửi hôm nay rồi và là lịch đồng bộ Sheet có bật tự quét trước giờ chốt (vd 08:30):
+                // Quét lại theo chu kỳ watch_interval_minutes (mặc định 5 phút), chỉ gửi nếu dữ liệu Sheet thay đổi.
                 if (alreadySentToday) {
-                    if (watchChanges && minuteNum % 5 === 0 && vn.timeStr > rule.send_time && vn.timeStr <= watchUntil) {
+                    const watchInterval = Math.max(1, Math.min(60, Number(rule.content_options?.watch_interval_minutes) || 5));
+                    if (watchChanges && minuteNum % watchInterval === 0 && vn.timeStr > rule.send_time && vn.timeStr <= watchUntil) {
                         await executeRule(rule, { onlyIfChanged: true, force: false, checkAllCheckedOut: false });
                     }
                     continue;
