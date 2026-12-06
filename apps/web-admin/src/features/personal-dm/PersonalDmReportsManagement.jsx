@@ -358,17 +358,75 @@ export default function PersonalDmReportsManagement() {
     setDirty(true);
   };
 
-  // Áp nhanh Khung giờ & Nội dung chung cho toàn bộ nhóm đã tích của người này (1 chạm)
-  const handleApplyDefaultsToAllChecked = () => {
-    setDraftItems(prev => prev.map(item => ({
-      ...item,
-      trigger_mode: defaultSchedule.trigger_mode,
-      send_time: defaultSchedule.send_time,
-      interval_days: defaultSchedule.interval_days,
-      content_options: { ...defaultContent }
-    })));
+  // Áp dụng ngay thay đổi giờ / nội dung chung cho toàn bộ lịch đã tích
+  const updateScheduleForAll = (patch) => {
+    setDefaultSchedule(prev => {
+      const next = { ...prev, ...patch };
+      setDraftItems(items => items.map(item => ({
+        ...item,
+        trigger_mode: next.trigger_mode,
+        send_time: next.send_time,
+        interval_days: next.interval_days
+      })));
+      return next;
+    });
     setDirty(true);
-    setNotice({ type: 'success', text: 'Đã đồng bộ giờ & nội dung chung cho toàn bộ nhóm đã tích!' });
+  };
+
+  const toggleContentPillForAll = (key) => {
+    setDefaultContent(prev => {
+      const nextVal = !prev[key];
+      const next = { ...prev, [key]: nextVal };
+      setDraftItems(items => items.map(item => ({
+        ...item,
+        content_options: { ...(item.content_options || {}), [key]: nextVal }
+      })));
+      return next;
+    });
+    setDirty(true);
+  };
+
+  // Gửi thử TẤT CẢ lịch đang tích của nơi nhận hiện tại (tự lưu trước nếu có thay đổi)
+  const handleTestAllForCurrent = async () => {
+    if (!selectedRecipientId || draftItems.length === 0) {
+      setNotice({ type: 'error', text: 'Chưa có nhóm/lịch nào được tích chọn để gửi thử.' });
+      return;
+    }
+    setTestingId('ALL');
+    setNotice(null);
+    try {
+      let okCount = 0;
+      const errors = [];
+      for (const item of draftItems) {
+        try {
+          await axios.post(
+            `${API_URL}/admin/personal-dm-reports/test-draft`,
+            {
+              recipient_telegram_id: selectedRecipientId,
+              recipient_label: selectedRecipientLabel,
+              source_group_id: item.source_group_id,
+              source_group_name: item.source_group_name,
+              report_type: item.report_type,
+              trigger_mode: item.trigger_mode,
+              send_time: item.send_time,
+              interval_days: item.interval_days,
+              content_options: item.content_options
+            },
+            { headers: authHeader() }
+          );
+          okCount += 1;
+        } catch (err) {
+          errors.push(`${item.source_group_name || item.source_group_id}: ${err.response?.data?.error || err.message}`);
+        }
+      }
+      if (errors.length === 0) {
+        setNotice({ type: 'success', text: `Đã gửi thử thành công ${okCount}/${draftItems.length} báo cáo tới ${selectedRecipientLabel}!` });
+      } else {
+        setNotice({ type: 'error', text: `Gửi thành công ${okCount}/${draftItems.length}. Lỗi: ${errors.join(' | ')}` });
+      }
+    } finally {
+      setTestingId(null);
+    }
   };
 
   const handleSavePerson = async () => {
@@ -678,17 +736,28 @@ export default function PersonalDmReportsManagement() {
                     ID: {selectedRecipientId}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={handleSavePerson}
-                  disabled={saving}
-                  className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white shadow-xs transition ${
-                    dirty ? 'bg-blue-600 hover:bg-blue-700' : 'bg-emerald-600 hover:bg-emerald-700'
-                  } disabled:opacity-50`}
-                >
-                  <Save className="h-4 w-4" />
-                  <span>{saving ? 'Đang lưu...' : (dirty ? 'Lưu cấu hình' : 'Đã lưu · Lưu lại')}</span>
-                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleTestAllForCurrent}
+                    disabled={testingId === 'ALL' || draftItems.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-2 text-xs font-bold text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+                  >
+                    <Send className="h-4 w-4" />
+                    <span>{testingId === 'ALL' ? 'Đang gửi thử...' : `Gửi thử ngay (${draftItems.length})`}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSavePerson}
+                    disabled={saving}
+                    className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white shadow-xs transition ${
+                      dirty ? 'bg-blue-600 hover:bg-blue-700' : 'bg-emerald-600 hover:bg-emerald-700'
+                    } disabled:opacity-50`}
+                  >
+                    <Save className="h-4 w-4" />
+                    <span>{saving ? 'Đang lưu...' : (dirty ? 'Lưu cấu hình' : 'Đã lưu · Lưu lại')}</span>
+                  </button>
+                </div>
               </div>
 
               {/* Khung giờ & Nội dung chung (chọn 1 lần, áp dụng nhanh) */}
@@ -696,17 +765,8 @@ export default function PersonalDmReportsManagement() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-bold text-slate-700 flex items-center gap-1.5">
                     <Clock className="h-3.5 w-3.5 text-amber-600" />
-                    Khung giờ &amp; Nội dung mặc định (áp nhanh cho nhóm tích chọn)
+                    Chọn nhanh Khung giờ &amp; Nội dung (tự đồng bộ ngay cho tất cả nhóm đã tích)
                   </span>
-                  {draftItems.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={handleApplyDefaultsToAllChecked}
-                      className="rounded-lg border border-blue-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-blue-700 hover:bg-blue-50"
-                    >
-                      Áp dụng cho cả {draftItems.length} lịch đã tích
-                    </button>
-                  )}
                 </div>
 
                 {/* Preset giờ 1 chạm */}
@@ -719,7 +779,7 @@ export default function PersonalDmReportsManagement() {
                       <button
                         key={idx}
                         type="button"
-                        onClick={() => setDefaultSchedule({
+                        onClick={() => updateScheduleForAll({
                           trigger_mode: p.trigger_mode,
                           send_time: p.send_time,
                           interval_days: p.interval_days
@@ -738,7 +798,7 @@ export default function PersonalDmReportsManagement() {
                   <input
                     type="time"
                     value={defaultSchedule.send_time}
-                    onChange={(e) => setDefaultSchedule(prev => ({ ...prev, send_time: e.target.value }))}
+                    onChange={(e) => updateScheduleForAll({ send_time: e.target.value })}
                     className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold"
                   />
                 </div>
@@ -751,7 +811,7 @@ export default function PersonalDmReportsManagement() {
                       <button
                         key={pill.key}
                         type="button"
-                        onClick={() => setDefaultContent(prev => ({ ...prev, [pill.key]: !prev[pill.key] }))}
+                        onClick={() => toggleContentPillForAll(pill.key)}
                         className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-semibold border transition ${
                           on
                             ? 'border-emerald-600 bg-emerald-600 text-white'
