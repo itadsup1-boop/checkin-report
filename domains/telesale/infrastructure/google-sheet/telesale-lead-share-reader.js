@@ -15,10 +15,16 @@ export function buildLeadShareMessage({
     teamAvgRate,
     todayShareList,
     limitNotes,
-    sheetUrl
+    sheetUrl,
+    updatedAtTime = ''
 }) {
+    const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+    const timeLabel = updatedAtTime
+        || `${String(vnNow.getUTCHours()).padStart(2, '0')}:${String(vnNow.getUTCMinutes()).padStart(2, '0')}`;
+
     const lines = [
-        `📢 <b>THÔNG BÁO CHIA SỐ NGÀY ${escapeHtml(dateLabel || '')}</b>`
+        `📢 <b>THÔNG BÁO CHIA SỐ NGÀY ${escapeHtml(dateLabel || '')}</b>`,
+        `🕒 <i>Cập nhật lúc: ${escapeHtml(timeLabel)}${dateLabel ? ` — ${escapeHtml(dateLabel)}` : ''}</i>`
     ];
 
     const metaParts = [];
@@ -195,9 +201,14 @@ export function createTelesaleLeadShareReader({ getDocById } = {}) {
             }
         }
 
+        const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+        const timeLabel = `${String(vnNow.getUTCHours()).padStart(2, '0')}:${String(vnNow.getUTCMinutes()).padStart(2, '0')}`;
         const canonicalUrl = `https://docs.google.com/spreadsheets/d/${parsed.spreadsheetId}/edit?gid=${sheet.sheetId}#gid=${sheet.sheetId}`;
         const headerTitle = title || `📢 THÔNG BÁO — ${sheet.title}${displayDate ? ` (${displayDate})` : ''}`;
-        const lines = [`<b>${escapeHtml(headerTitle)}</b>`];
+        const lines = [
+            `<b>${escapeHtml(headerTitle)}</b>`,
+            `🕒 <i>Cập nhật lúc: ${escapeHtml(timeLabel)}${displayDate ? ` — ${escapeHtml(displayDate)}` : ''}</i>`
+        ];
 
         if (headerRowIdx < 0) {
             lines.push('', '<i>Trang tính chưa có dữ liệu.</i>', '', `📄 <a href="${canonicalUrl}">Xem file Google Sheet</a>`);
