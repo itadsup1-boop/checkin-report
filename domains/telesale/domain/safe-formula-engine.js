@@ -44,9 +44,9 @@ export const DEFAULT_FEATURES = {
 };
 
 export const DEFAULT_MULTI_SLOTS = [
-    { id: '09h', label: '09h', remind_time: '08:45', deadline_time: '09:00', late_remind_time: '10:00', summary_time: '09:01', penalty_amount: 50000 },
-    { id: '12h', label: '12h', remind_time: '11:45', deadline_time: '12:00', late_remind_time: '13:00', summary_time: '12:01', penalty_amount: 50000 },
-    { id: '18h', label: '18h', remind_time: '17:45', deadline_time: '18:00', late_remind_time: '19:00', summary_time: '18:01', penalty_amount: 50000 }
+    { id: '09h', label: '09h', remind_time: '09:00', late_remind_time: '09:30', deadline_time: '10:00', summary_time: '10:01', penalty_amount: 50000 },
+    { id: '12h', label: '12h', remind_time: '12:00', late_remind_time: '12:30', deadline_time: '13:00', summary_time: '13:01', penalty_amount: 50000 },
+    { id: '18h', label: '18h', remind_time: '18:00', late_remind_time: '18:30', deadline_time: '19:00', summary_time: '19:01', penalty_amount: 50000 }
 ];
 
 export const DEFAULT_SCHEDULE_SETTINGS = {
@@ -56,7 +56,7 @@ export const DEFAULT_SCHEDULE_SETTINGS = {
     remind_time: '18:00',
     deadline_time: '19:00',
     overdue_remind_enabled: true,
-    late_remind_time: '20:00',
+    late_remind_time: '19:30',
     penalty_enabled: true,
     penalty_amount: 50000,
     summary_enabled: true,
@@ -68,21 +68,35 @@ export const DEFAULT_SCHEDULE_SETTINGS = {
 };
 
 /**
- * Tính giờ nhắc nhở sau N giờ từ một mốc giờ (mặc định +1 giờ).
+ * Tính giờ nhắc nhở sau N giờ hoặc N phút từ một mốc giờ (mặc định +30 phút).
  * @param {string} timeStr Chuỗi giờ dạng 'HH:mm' hoặc '09h'
- * @param {number} hoursToAdd Số giờ cộng thêm (mặc định 1)
+ * @param {number|null} hoursToAdd Số giờ cộng thêm (nếu truyền)
+ * @param {number|null} minutesToAdd Số phút cộng thêm (mặc định 30 nếu không truyền gì)
  * @returns {string} Chuỗi giờ mới dạng 'HH:mm'
  */
-export function calculateLateRemindTime(timeStr, hoursToAdd = 1) {
-    if (!timeStr) return '10:00';
+export function calculateLateRemindTime(timeStr, hoursToAdd = null, minutesToAdd = null) {
+    if (!timeStr) return '09:30';
     const clean = String(timeStr).trim();
     let [h, m] = clean.includes(':')
         ? clean.split(':').map(Number)
         : [parseInt(clean.replace(/\D/g, ''), 10), 0];
-    if (isNaN(h)) return '10:00';
+    if (isNaN(h)) return '09:30';
     if (isNaN(m)) m = 0;
-    const newH = (h + hoursToAdd) % 24;
-    return `${String(newH).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+
+    let hAdd = 0;
+    let mAdd = 30; // Mặc định sau 30 phút
+    if (hoursToAdd !== null && hoursToAdd !== undefined) {
+        hAdd = Number(hoursToAdd) || 0;
+        mAdd = minutesToAdd !== null && minutesToAdd !== undefined ? Number(minutesToAdd) : 0;
+    } else if (minutesToAdd !== null && minutesToAdd !== undefined) {
+        mAdd = Number(minutesToAdd) || 0;
+    }
+
+    let totalMinutes = h * 60 + m + Math.round(hAdd * 60) + mAdd;
+    totalMinutes = ((totalMinutes % (24 * 60)) + (24 * 60)) % (24 * 60);
+    const newH = Math.floor(totalMinutes / 60);
+    const newM = totalMinutes % 60;
+    return `${String(newH).padStart(2, '0')}:${String(newM).padStart(2, '0')}`;
 }
 
 /**
@@ -335,7 +349,20 @@ export function calculateDynamicForm(fields = [], rawInput = {}, monthlyPrevious
 
         // Lũy kế tháng nếu có (chỉ áp dụng cho trường tính toán lũy kế)
         if (f.is_monthly_cumulative && f.category === 'CALCULATED') {
-            const prev = Number(monthlyPrevious[f.key]) || 0;
+            let prev = 0;
+            if (f.formula) {
+                const match = f.formula.match(/^\{([a-zA-Z0-9_]+)\}$/);
+                if (match) {
+                    const baseVar = match[1];
+                    prev = Number(monthlyPrevious[baseVar] ?? monthlyPrevious[f.key]) || 0;
+                } else if (monthlyPrevious[f.key] !== undefined && monthlyPrevious[f.key] !== null) {
+                    prev = Number(monthlyPrevious[f.key]) || 0;
+                } else {
+                    prev = evaluateFormula(f.formula, monthlyPrevious);
+                }
+            } else {
+                prev = Number(monthlyPrevious[f.key]) || 0;
+            }
             val = Number((val + prev).toFixed(2));
         }
 

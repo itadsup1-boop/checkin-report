@@ -18,6 +18,11 @@ export function registerTelesaleCrons({
     sendTelesaleReminder,
     scanTelesaleDeadline,
     summarizeDailyTelesale,
+    sendMonthlyAdsSummary = null,
+    sendEveningAdsSummary = null,
+    sendLeadShareNotification = null,
+    sendPersonalTeamSummaryDM = null,
+    runPersonalDmRulesTick = null,
     now = () => new Date()
 }) {
     if (!cron) return [];
@@ -78,15 +83,18 @@ export function registerTelesaleCrons({
                     for (const slot of sched.slots) {
                         const slotId = slot.id || slot.label;
                         const slotLabel = slot.label || slot.id;
-                        const slotRemindTime = slot.remind_time;
                         const slotDeadlineTime = slot.deadline_time || (slotId.includes(':') ? slotId : `${slotId.replace(/\D/g, '').padStart(2, '0')}:00`);
-                        const slotLateRemindTime = slot.late_remind_time || calculateLateRemindTime(slotDeadlineTime, 1);
+                        const slotRemindTime = slot.remind_time || slotDeadlineTime;
+                        const slotLateRemindTime = slot.late_remind_time || calculateLateRemindTime(slotDeadlineTime, 0, 30);
                         const slotSummaryTime = slot.summary_time;
                         const slotPenaltyAmount = Number(slot.penalty_amount) || Number(sched.penalty_amount) || 50000;
+                        const isAdsSummary = String(features?.summary_template || '').toUpperCase() === 'BY_SERVICE';
+                        const is09h = String(slotId).toLowerCase() === '09h' || String(slotId).toLowerCase() === '9h';
+                        const isEveningSlot = ['18h', '18:00', '20h', '20:00'].includes(String(slotId).toLowerCase());
 
-                        // 1. Nhắc nhở trước hạn chót (nếu có cấu hình remind_time)
+                        // 1. Nhắc nhở đúng mốc báo cáo
                         if ((sched.remind_enabled ?? true) && slotRemindTime && currentTimeStr === slotRemindTime) {
-                            console.log(`[Telesale Dynamic Cron] Nhắc nộp trước hạn mốc ${slotLabel} nhóm ${g.group_name || groupId} lúc ${slotRemindTime}...`);
+                            console.log(`[Telesale Dynamic Cron] Nhắc nộp mốc ${slotLabel} nhóm ${g.group_name || groupId} lúc ${slotRemindTime}...`);
                             await sendTelesaleReminder(groupId, {
                                 slotId,
                                 slotLabel,
@@ -96,35 +104,102 @@ export function registerTelesaleCrons({
                             });
                         }
 
-                        // 2. Nhắc nhở sau 1h kể từ khung giờ set nếu chưa báo cáo
+                        // 2. Nhắc nhở lại sau 30 phút nếu chưa báo cáo
                         if (overdueRemindEnabled && slotLateRemindTime && currentTimeStr === slotLateRemindTime) {
-                            console.log(`[Telesale Dynamic Cron] Nhắc nộp quá hạn 1h mốc ${slotLabel} nhóm ${g.group_name || groupId} lúc ${slotLateRemindTime}...`);
+                            console.log(`[Telesale Dynamic Cron] Nhắc lại quá hạn 30p mốc ${slotLabel} nhóm ${g.group_name || groupId} lúc ${slotLateRemindTime}...`);
                             await sendTelesaleReminder(groupId, {
                                 slotId,
                                 slotLabel,
                                 deadlineTime: slotDeadlineTime,
                                 remindTime: slotLateRemindTime,
                                 isOverdueReminder: true,
-                                overdueHours: 1
+                                overdueHours: 1,
+                                overdueMinutes: 30
                             });
                         }
 
                         // 3. Quét hạn chót và áp phạt
                         if ((sched.penalty_enabled ?? true) && slotDeadlineTime && currentTimeStr === slotDeadlineTime) {
                             console.log(`[Telesale Dynamic Cron] Quét hạn chót mốc ${slotLabel} nhóm ${g.group_name || groupId} lúc ${slotDeadlineTime}...`);
-                            await scanTelesaleDeadline(groupId, slotPenaltyAmount, { slotId });
+                            await scanTelesaleDeadline(groupId, slotPenaltyAmount, { slotId, deadlineTime: slotDeadlineTime });
                         }
 
                         // 4. Tổng kết theo mốc giờ
                         if ((sched.summary_enabled ?? true) && slotSummaryTime && currentTimeStr === slotSummaryTime) {
                             console.log(`[Telesale Dynamic Cron] Tổng kết mốc ${slotLabel} nhóm ${g.group_name || groupId} lúc ${slotSummaryTime}...`);
-                            await summarizeDailyTelesale(groupId, sched.summary_fields, { slotId });
+                            if (isAdsSummary && is09h && sendMonthlyAdsSummary) {
+                                // 10:01 là mốc chốt bắt buộc của báo cáo tháng ADS.
+                                await sendMonthlyAdsSummary(groupId, { force: true, slotId });
+                            } else if (isAdsSummary && isEveningSlot && sendEveningAdsSummary) {
+                                // 19:01 là mốc chốt của báo cáo cuối ngày ADS:
+                                // Nếu ai đã nộp thì gửi báo cáo trước; nếu đủ hết rồi thì gửi tổng kết đầy đủ.
+                                await sendEveningAdsSummary(groupId, { isCronSummaryTime: true, slotId });
+                            } else {
+                                await summarizeDailyTelesale(groupId, sched.summary_fields, { slotId });
+                            }
+                        }
+
+                        // Với ADS, báo cáo mốc 09h được gửi ngay khi đủ người nộp,
+                        // không cần chờ đến 10:01.
+                        if (
+                            isAdsSummary &&
+                            is09h &&
+                            sendMonthlyAdsSummary &&
+                            slotSummaryTime &&
+                            slotRemindTime &&
+                            currentTimeStr !== slotSummaryTime
+                        ) {
+                            const toMinutes = (time) => {
+                                const match = String(time).match(/^(\d{1,2}):(\d{2})$/);
+                                return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+                            };
+                            const nowMinutes = toMinutes(currentTimeStr);
+                            const startMinutes = toMinutes(slotRemindTime);
+                            const summaryMinutes = toMinutes(slotSummaryTime);
+                            if (
+                                nowMinutes !== null &&
+                                startMinutes !== null &&
+                                summaryMinutes !== null &&
+                                nowMinutes >= startMinutes &&
+                                nowMinutes < summaryMinutes
+                            ) {
+                                await sendMonthlyAdsSummary(groupId, { force: false, slotId });
+                            }
+                        }
+
+                        // Tương tự cho mốc cuối ngày ADS (18h):
+                        // Gửi ngay khi toàn bộ ads đã nộp đủ trước 19h, không cần chờ đến 19:01.
+                        if (
+                            isAdsSummary &&
+                            isEveningSlot &&
+                            sendEveningAdsSummary &&
+                            slotSummaryTime &&
+                            slotRemindTime &&
+                            currentTimeStr !== slotSummaryTime
+                        ) {
+                            const toMinutes = (time) => {
+                                const match = String(time).match(/^(\d{1,2}):(\d{2})$/);
+                                return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+                            };
+                            const nowMinutes = toMinutes(currentTimeStr);
+                            const startMinutes = toMinutes(slotRemindTime);
+                            const summaryMinutes = toMinutes(slotSummaryTime);
+                            if (
+                                nowMinutes !== null &&
+                                startMinutes !== null &&
+                                summaryMinutes !== null &&
+                                nowMinutes >= startMinutes &&
+                                nowMinutes < summaryMinutes
+                            ) {
+                                await sendEveningAdsSummary(groupId, { force: false, slotId });
+                            }
                         }
                     }
 
-                    // Cuối ngày: Tổng kết toàn đội (nếu bật)
+                    // Cuối ngày: Tổng kết toàn đội (nếu bật, chỉ áp dụng cho nhóm không phải Ads theo mốc dịch vụ đã có tổng kết mốc)
+                    const isAdsGroup = String(features?.summary_template || '').toUpperCase() === 'BY_SERVICE';
                     const dailyFinalSummaryTime = sched.daily_final_summary_time || sched.summary_time || '19:00';
-                    if ((sched.daily_final_summary_enabled ?? true) && currentTimeStr === dailyFinalSummaryTime) {
+                    if (!isAdsGroup && (sched.daily_final_summary_enabled ?? true) && currentTimeStr === dailyFinalSummaryTime) {
                         console.log(`[Telesale Dynamic Cron] Tổng kết cuối ngày nhóm ${g.group_name || groupId} lúc ${dailyFinalSummaryTime}...`);
                         await summarizeDailyTelesale(groupId, sched.summary_fields, { isFinalDailySummary: true });
                     }
@@ -171,6 +246,34 @@ export function registerTelesaleCrons({
                         await summarizeDailyTelesale(groupId, summaryFields);
                     }
                 }
+
+                // 5. Thông báo chia số 1 lần/ngày lúc 07:00 vào nhóm Team Page
+                const leadShareEnabled = Boolean(sched.lead_share_notify_enabled);
+                const leadShareTime = sched.lead_share_notify_time || '07:00';
+                if (sendLeadShareNotification && leadShareEnabled && sched.lead_share_target_group_id && currentTimeStr === leadShareTime) {
+                    console.log(`[Telesale Dynamic Cron] Gửi Thông báo chia số nhóm ${g.group_name || groupId} lúc ${leadShareTime}...`);
+                    await sendLeadShareNotification(groupId);
+                }
+
+                // 6. Báo cáo toàn team cuối ngày gửi về danh sách ID Telegram cá nhân (DM)
+                const personalDmEnabled = Boolean(sched.personal_dm_report_enabled);
+                const hasPersonalRecipients = Array.isArray(sched.personal_dm_recipients) && sched.personal_dm_recipients.length > 0;
+                if (sendPersonalTeamSummaryDM && personalDmEnabled && hasPersonalRecipients) {
+                    const fallbackTime = sched.personal_dm_fallback_time || '19:00';
+                    const afterCheckout = sched.personal_dm_after_checkout !== false;
+                    const vnHourNum = Number(hours);
+
+                    if (currentTimeStr === fallbackTime) {
+                        console.log(`[Telesale Dynamic Cron] Gửi Báo cáo Team DM cá nhân (mốc chốt ${fallbackTime}) cho nhóm ${g.group_name || groupId}...`);
+                        await sendPersonalTeamSummaryDM(groupId, { checkAllCheckedOut: false });
+                    } else if (afterCheckout && vnHourNum >= 16) {
+                        await sendPersonalTeamSummaryDM(groupId, { checkAllCheckedOut: true });
+                    }
+                }
+            }
+            // Chạy các lịch Báo cáo Cá Nhân Tự Động (DM) tạo trên Web Admin
+            if (typeof runPersonalDmRulesTick === 'function') {
+                await runPersonalDmRulesTick();
             }
         } catch (err) {
             console.error('[Telesale Dynamic Cron Dispatcher Error]:', err.message || err);

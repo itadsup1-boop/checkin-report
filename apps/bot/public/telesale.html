@@ -6,7 +6,7 @@
     <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
     <meta http-equiv="Pragma" content="no-cache">
     <meta http-equiv="Expires" content="0">
-    <title>Báo Cáo Telesale</title>
+    <title>Báo Cáo</title>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
     <style>
         :root {
@@ -445,6 +445,80 @@
             background: rgba(37, 99, 235, 0.12);
         }
 
+        /* Project section cards for multi-project reporting */
+        .project-section-card {
+            background: #ffffff;
+            border: 1.5px solid #cbd5e1;
+            border-radius: 12px;
+            padding: 12px 14px;
+            margin-bottom: 14px;
+            box-shadow: 0 2px 6px rgba(0, 0, 0, 0.03);
+            transition: all 0.2s ease;
+        }
+
+        .project-section-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 10px;
+            padding-bottom: 8px;
+            border-bottom: 1.5px solid #e2e8f0;
+        }
+
+        .project-section-title {
+            font-size: 13px;
+            font-weight: 800;
+            color: #0f172a;
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            letter-spacing: 0.3px;
+        }
+
+        .btn-del-project {
+            background: #fee2e2;
+            color: #dc2626;
+            border: none;
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 11.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: all 0.15s ease;
+        }
+
+        .btn-del-project:active {
+            opacity: 0.7;
+        }
+
+        .project-select-row {
+            margin-bottom: 10px;
+        }
+
+        .btn-add-project {
+            width: 100%;
+            padding: 12px;
+            background: #eff6ff;
+            color: var(--primary);
+            border: 1.5px dashed var(--primary);
+            border-radius: 12px;
+            font-size: 13px;
+            font-weight: 700;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            margin-top: 6px;
+            margin-bottom: 14px;
+            transition: all 0.15s ease;
+        }
+
+        .btn-add-project:active {
+            transform: scale(0.98);
+            background: #dbeafe;
+        }
+
         /* Fixed bottom bar */
         .bottom-bar {
             position: fixed;
@@ -679,10 +753,13 @@
             opacity: 0.9;
         }
     </style>
+  <link rel="icon" type="image/jpeg" href="/logo-adsup.jpg" />
+  <link rel="apple-touch-icon" href="/logo-adsup.jpg" />
+  <script src="/adsup-brand.js" defer></script>
 </head>
 <body>
     <div class="header-card">
-        <h1 id="appHeaderTitle">📊 Báo Cáo Telesale</h1>
+        <h1 id="appHeaderTitle">📊 Báo Cáo</h1>
         <div class="meta" id="headerMeta">Đang tải thông tin...</div>
     </div>
 
@@ -815,6 +892,7 @@
         let currentGroupId = null;
         let employeeInfo = null;
         let monthlyPrevRevenue = 0;
+        let monthlyCumulativeData = {};
         let availableServices = [];
         let dynamicFieldsConfig = null;
         let dynamicInputFields = [];
@@ -984,26 +1062,251 @@
             return null;
         }
 
+        let projectSectionCounter = 0;
         let serviceCardCounter = 0;
+        let projectServices = {};
+        let employeeRecentServices = {};
 
-        function addMultiServiceCard(data = null) {
-            const list = document.getElementById('multiServicesList');
+        function normalizeServiceNameClient(raw) {
+            const s = (raw || '').trim();
+            if (!s) return '';
+            const low = s.normalize('NFC').toLowerCase();
+            if (low === 'log' || low === 'logistic' || low === 'logistics') return 'Logistic';
+            if (low === 'hàm' || low === 'ham' || low === 'hàm ') return 'Hàm';
+            return s;
+        }
+
+        function getProjectServiceList(projectName) {
+            const pName = (projectName || '').trim();
+            if (!pName) return [];
+            const pNorm = pName.normalize('NFC').toLowerCase();
+
+            let empSvcs = employeeRecentServices[pName] || [];
+            if (empSvcs.length === 0) {
+                const matchK = Object.keys(employeeRecentServices).find(k => k.normalize('NFC').toLowerCase() === pNorm);
+                if (matchK) empSvcs = employeeRecentServices[matchK] || [];
+            }
+
+            let prjSvcs = projectServices[pName] || [];
+            if (prjSvcs.length === 0) {
+                const matchK = Object.keys(projectServices).find(k => k.normalize('NFC').toLowerCase() === pNorm);
+                if (matchK) prjSvcs = projectServices[matchK] || [];
+            }
+
+            const seen = new Set();
+            const combined = [];
+            [...empSvcs, ...prjSvcs].forEach(s => {
+                const clean = normalizeServiceNameClient(s);
+                const norm = clean.normalize('NFC').toLowerCase();
+                if (clean && !seen.has(norm)) {
+                    seen.add(norm);
+                    combined.push(clean);
+                }
+            });
+            return combined;
+        }
+
+        function populateAllProjectServices() {}
+
+        function addProjectSection(projectName = '', servicesData = []) {
+            const container = document.getElementById('projectsContainer');
+            if (!container) return;
+
+            projectSectionCounter++;
+            const prjCardId = `prj_sec_${projectSectionCounter}_${Date.now()}`;
+            const configuredProjects = Array.isArray(groupFormConfig?.projects) ? groupFormConfig.projects : [];
+            const hasProjects = Boolean(groupFormConfig?.features?.has_projects);
+
+            const currentCount = container.querySelectorAll('.project-section-card').length;
+            let defProject = projectName || (configuredProjects[currentCount % Math.max(configuredProjects.length, 1)] || '');
+            const isCustomPrj = Boolean(defProject && !configuredProjects.includes(defProject));
+
+            let prjOptionsHtml = '';
+            configuredProjects.forEach(p => {
+                const sel = (!isCustomPrj && defProject === p) ? 'selected' : '';
+                prjOptionsHtml += `<option value="${escapeAttr(p)}" ${sel}>${escapeAttr(p)}</option>`;
+            });
+            prjOptionsHtml += `<option value="__new__" ${isCustomPrj ? 'selected' : ''}>➕ Tự nhập dự án mới...</option>`;
+
+            const card = document.createElement('div');
+            card.className = 'project-section-card';
+            card.id = prjCardId;
+            card.innerHTML = `
+                <div class="project-section-header">
+                    <span class="project-section-title">🏢 DỰ ÁN <span class="prj-idx"></span></span>
+                    <button type="button" class="btn-del-project" onclick="removeProjectSection('${prjCardId}')">✕ Xóa</button>
+                </div>
+                ${hasProjects ? `
+                <div class="project-select-row">
+                    <div class="dimension-label-row">
+                        <span class="dimension-label">Chọn Dự Án:</span>
+                        <button type="button" class="btn-dim-action" onclick="toggleCardCustomProject('${prjCardId}')">➕ Nhập tên mới</button>
+                    </div>
+                    <select class="dimension-select prj-name-select" onchange="onCardPrjSelectChange(this, '${prjCardId}')">
+                        ${prjOptionsHtml}
+                    </select>
+                    <div class="prj-custom-box dimension-input-row" style="display: ${isCustomPrj ? 'flex' : 'none'}; margin-top: 6px;">
+                        <input type="text" class="dimension-custom-input prj-custom-name" placeholder="Tên dự án mới..." value="${isCustomPrj ? escapeAttr(defProject) : ''}" onkeydown="if(event.key==='Enter'){event.preventDefault();}">
+                    </div>
+                </div>
+                ` : `<input type="hidden" class="prj-name-select" value="${escapeAttr(defProject || 'Chung')}">`}
+                <div class="project-services-list" id="${prjCardId}_services" style="margin-top: 6px;"></div>
+                <button type="button" class="btn-add-multi-service" onclick="addMultiServiceCardToProject('${prjCardId}', null)" style="margin-top: 8px;">
+                    ➕ Thêm Dịch Vụ vào dự án này
+                </button>
+            `;
+
+            container.appendChild(card);
+            updateProjectSectionHeaders();
+
+            if (servicesData && servicesData.length > 0) {
+                servicesData.forEach(s => addMultiServiceCardToProject(prjCardId, s));
+            } else {
+                const defaultSvcs = getProjectServiceList(defProject);
+                const firstSvc = defaultSvcs.length > 0 ? { service_name: defaultSvcs[0] } : null;
+                addMultiServiceCardToProject(prjCardId, firstSvc);
+            }
+        }
+
+        function removeProjectSection(prjCardId) {
+            const card = document.getElementById(prjCardId);
+            if (!card) return;
+            const allPrjs = document.querySelectorAll('.project-section-card');
+            if (allPrjs.length <= 1) {
+                tg?.showAlert ? tg.showAlert('Phải có ít nhất 1 dự án!') : alert('Phải có ít nhất 1 dự án!');
+                return;
+            }
+            card.remove();
+            updateProjectSectionHeaders();
+            recalcMultiServices();
+        }
+
+        function updateProjectSectionHeaders() {
+            const cards = document.querySelectorAll('.project-section-card');
+            cards.forEach((card, idx) => {
+                const idxEl = card.querySelector('.prj-idx');
+                if (idxEl) idxEl.innerText = idx + 1;
+                const delBtn = card.querySelector('.btn-del-project');
+                if (delBtn) {
+                    delBtn.style.display = cards.length > 1 ? 'block' : 'none';
+                }
+            });
+        }
+
+        function onCardPrjSelectChange(sel, prjCardId) {
+            const card = document.getElementById(prjCardId);
+            if (!card) return;
+            const customBox = card.querySelector('.prj-custom-box');
+            const customInp = card.querySelector('.prj-custom-name');
+            if (sel.value === '__new__') {
+                if (customBox) {
+                    customBox.style.display = 'flex';
+                    if (customInp) customInp.focus();
+                }
+            } else {
+                if (customBox) customBox.style.display = 'none';
+                const newPrjName = sel.value;
+                const svcsList = document.getElementById(`${prjCardId}_services`);
+                if (svcsList) {
+                    const projectSvcList = getProjectServiceList(newPrjName);
+                    if (projectSvcList.length > 0) {
+                        const currentCards = svcsList.querySelectorAll('.multi-service-card');
+                        let isBlank = currentCards.length <= 1;
+                        if (isBlank && currentCards.length === 1) {
+                            currentCards[0].querySelectorAll('.svc-input').forEach(inp => {
+                                const val = Number(inp.value.replace(/\D/g, '') || 0);
+                                if (val > 0) isBlank = false;
+                            });
+                        }
+                        if (isBlank) {
+                            svcsList.innerHTML = '';
+                            const firstSvc = projectSvcList.length > 0 ? { service_name: projectSvcList[0] } : null;
+                            addMultiServiceCardToProject(prjCardId, firstSvc);
+                            recalcMultiServices();
+                        }
+                    }
+                }
+            }
+        }
+
+        function toggleCardCustomProject(prjCardId) {
+            const card = document.getElementById(prjCardId);
+            if (!card) return;
+            const customBox = card.querySelector('.prj-custom-box');
+            const customInp = card.querySelector('.prj-custom-name');
+            const sel = card.querySelector('.prj-name-select');
+            if (!customBox) return;
+            const isShowing = customBox.style.display !== 'none';
+            if (isShowing) {
+                customBox.style.display = 'none';
+            } else {
+                customBox.style.display = 'flex';
+                if (sel) sel.value = '__new__';
+                if (customInp) customInp.focus();
+            }
+        }
+
+        function addMultiServiceCardToProject(prjCardId, data = null) {
+            const list = document.getElementById(`${prjCardId}_services`);
             if (!list) return;
+
+            const prjCard = document.getElementById(prjCardId);
+            const prjSel = prjCard?.querySelector('.prj-name-select');
+            const prjCustom = prjCard?.querySelector('.prj-custom-name');
+            const prjName = (prjSel && prjSel.value === '__new__') ? (prjCustom?.value || '').trim() : (prjSel?.value || '').trim();
 
             serviceCardCounter++;
             const cardId = `svc_card_${serviceCardCounter}_${Date.now()}`;
             const inputFields = (dynamicInputFields || []).filter(f => f.key !== 'ghi_chu');
 
+            const projectSvcList = getProjectServiceList(prjName);
             const currentCount = list.querySelectorAll('.multi-service-card').length;
-            const defService = (data && data.service_name) ? data.service_name : ((availableServices[currentCount % Math.max(availableServices.length, 1)]?.service_name || availableServices[currentCount % Math.max(availableServices.length, 1)]) || '');
-            const isCustom = Boolean(defService && !availableServices.some(s => (s.service_name || s.name || s) === defService));
+            const defService = (data && data.service_name)
+                ? normalizeServiceNameClient(data.service_name)
+                : normalizeServiceNameClient(projectSvcList[currentCount % Math.max(projectSvcList.length, 1)] || ((availableServices[currentCount % Math.max(availableServices.length, 1)]?.service_name || availableServices[currentCount % Math.max(availableServices.length, 1)]) || ''));
+
+            const defNorm = defService ? defService.normalize('NFC').toLowerCase() : '';
+
+            const seenAvail = new Set();
+            const allAvailableNames = [];
+            availableServices.forEach(s => {
+                const raw = typeof s === 'string' ? s : (s.service_name || s.name || '');
+                const clean = normalizeServiceNameClient(raw);
+                const norm = clean.normalize('NFC').toLowerCase();
+                if (clean && !seenAvail.has(norm)) {
+                    seenAvail.add(norm);
+                    allAvailableNames.push(clean);
+                }
+            });
+
+            const isKnown = defService && (projectSvcList.some(s => normalizeServiceNameClient(s).normalize('NFC').toLowerCase() === defNorm) || allAvailableNames.some(s => s.normalize('NFC').toLowerCase() === defNorm));
+            const isCustom = Boolean(defService && !isKnown);
 
             let optionsHtml = '';
-            availableServices.forEach(s => {
-                const name = s.service_name || s.name || s;
-                const sel = (!isCustom && defService === name) ? 'selected' : '';
-                optionsHtml += `<option value="${escapeAttr(name)}" ${sel}>${escapeAttr(name)}</option>`;
-            });
+            if (projectSvcList.length > 0) {
+                optionsHtml += `<optgroup label="🏢 Dịch vụ của dự án ${escapeAttr(prjName || 'này')}">`;
+                projectSvcList.forEach(name => {
+                    const clean = normalizeServiceNameClient(name);
+                    const sel = (!isCustom && defNorm === clean.normalize('NFC').toLowerCase()) ? 'selected' : '';
+                    optionsHtml += `<option value="${escapeAttr(clean)}" ${sel}>${escapeAttr(clean)}</option>`;
+                });
+                optionsHtml += `</optgroup>`;
+
+                const otherServices = allAvailableNames.filter(name => !projectSvcList.some(ps => normalizeServiceNameClient(ps).normalize('NFC').toLowerCase() === name.normalize('NFC').toLowerCase()));
+                if (otherServices.length > 0) {
+                    optionsHtml += `<optgroup label="📋 Các dịch vụ khác">`;
+                    otherServices.forEach(name => {
+                        const sel = (!isCustom && defNorm === name.normalize('NFC').toLowerCase()) ? 'selected' : '';
+                        optionsHtml += `<option value="${escapeAttr(name)}" ${sel}>${escapeAttr(name)}</option>`;
+                    });
+                    optionsHtml += `</optgroup>`;
+                }
+            } else {
+                allAvailableNames.forEach(name => {
+                    const sel = (!isCustom && defNorm === name.normalize('NFC').toLowerCase()) ? 'selected' : '';
+                    optionsHtml += `<option value="${escapeAttr(name)}" ${sel}>${escapeAttr(name)}</option>`;
+                });
+            }
             optionsHtml += `<option value="__new__" ${isCustom ? 'selected' : ''}>➕ Tự nhập tên khác...</option>`;
 
             const vals = data?.report_values || data || {};
@@ -1047,7 +1350,7 @@
             card.innerHTML = `
                 <div class="multi-service-header">
                     <span class="multi-service-title">🏷 DỊCH VỤ <span class="card-idx"></span></span>
-                    <button type="button" class="btn-del-multi-service" onclick="removeMultiServiceCard('${cardId}')">✕ Xóa</button>
+                    <button type="button" class="btn-del-multi-service" onclick="removeMultiServiceCard('${cardId}', '${prjCardId}')">✕ Xóa</button>
                 </div>
                 <div class="service-select-row">
                     <div class="dimension-label-row">
@@ -1085,21 +1388,22 @@
             });
 
             list.appendChild(card);
-            updateMultiServiceCardHeaders();
+            updateMultiServiceCardHeaders(prjCardId);
             recalcMultiServices();
         }
 
-        function removeMultiServiceCard(cardId) {
+        function removeMultiServiceCard(cardId, prjCardId) {
             const card = document.getElementById(cardId);
             if (card) {
                 card.remove();
-                updateMultiServiceCardHeaders();
+                if (prjCardId) updateMultiServiceCardHeaders(prjCardId);
                 recalcMultiServices();
             }
         }
 
-        function updateMultiServiceCardHeaders() {
-            const cards = document.querySelectorAll('.multi-service-card');
+        function updateMultiServiceCardHeaders(prjCardId) {
+            const list = prjCardId ? document.getElementById(`${prjCardId}_services`) : null;
+            const cards = list ? list.querySelectorAll('.multi-service-card') : document.querySelectorAll('.multi-service-card');
             cards.forEach((card, idx) => {
                 const idxEl = card.querySelector('.card-idx');
                 if (idxEl) idxEl.innerText = idx + 1;
@@ -1143,6 +1447,16 @@
             }
         }
 
+
+        function addMultiServiceCard(data = null) {
+            const firstPrjCard = document.querySelector('.project-section-card');
+            if (firstPrjCard) {
+                addMultiServiceCardToProject(firstPrjCard.id, data);
+            } else {
+                addProjectSection('', data ? [data] : []);
+            }
+        }
+
         function recalcMultiServices() {
             const cards = document.querySelectorAll('.multi-service-card');
             const combined = {};
@@ -1180,10 +1494,16 @@
             const elSumDs = document.getElementById('sum_bot_tong_ds');
             if (elSumDs) elSumDs.innerText = formatThousand(sumDs);
 
-            // Cumulative from prior slots in the day
-            const hourlyCumulative = getHourlyCumulativeForCurrentCombo();
-            const prevChiTieu = Number(hourlyCumulative.tong_chi_tieu || 0);
-            const prevDs = Number(hourlyCumulative.tong_ds || 0);
+            // Cumulative: Mốc 09h cộng dồn từ đầu tháng đến trước ngày hôm đó. Mốc 12h và 18h chỉ tính trong ngày, KHÔNG cộng dồn.
+            const slotClean = String(currentSlot || '').toLowerCase().trim();
+            const isCumulativeSlot = !currentSlot || slotClean === '09h' || slotClean === '9h' || slotClean === 'daily';
+
+            let prevChiTieu = 0;
+            let prevDs = 0;
+            if (isCumulativeSlot) {
+                prevChiTieu = Number(monthlyCumulativeData?.tong_chi_tieu ?? monthlyCumulativeData?.tong_chi_tieu_cong_don ?? 0);
+                prevDs = Number(monthlyCumulativeData?.tong_ds ?? monthlyCumulativeData?.tong_ds_cong_don ?? monthlyPrevRevenue ?? 0);
+            }
 
             const chiTieuCongDon = prevChiTieu + sumChiTieu;
             const dsCongDon = prevDs + sumDs;
@@ -1222,13 +1542,39 @@
             const lbl2 = document.getElementById('lblSum2');
             const lbl3 = document.getElementById('lblSum3');
 
-            if (lbl1) lbl1.innerText = 'Chi tiêu';
-            if (lbl2) lbl2.innerText = '% Ads c.dồn';
-            if (lbl3) lbl3.innerText = 'Doanh số';
+            if (lbl1) lbl1.innerText = isCumulativeSlot ? 'Chi tiêu c.dồn' : 'Chi tiêu';
+            if (lbl2) lbl2.innerText = isCumulativeSlot ? '% Ads c.dồn' : '% Ads';
+            if (lbl3) lbl3.innerText = isCumulativeSlot ? 'DS c.dồn' : 'Doanh số';
 
-            if (elSum1) elSum1.innerText = (sumChiTieu / 1e6).toFixed(sumChiTieu % 1e6 === 0 ? 0 : 1) + 'tr';
+            const displayChiTieu = isCumulativeSlot ? chiTieuCongDon : sumChiTieu;
+            const displayDs = isCumulativeSlot ? dsCongDon : sumDs;
+
+            if (elSum1) elSum1.innerText = (displayChiTieu / 1e6).toFixed(displayChiTieu % 1e6 === 0 ? 0 : 1) + 'tr';
             if (elSum2) elSum2.innerText = tyLeAds.toFixed(1) + '%';
-            if (elSum3) elSum3.innerText = (sumDs / 1e6).toFixed(sumDs % 1e6 === 0 ? 0 : 1) + 'tr';
+            if (elSum3) elSum3.innerText = (displayDs / 1e6).toFixed(displayDs % 1e6 === 0 ? 0 : 1) + 'tr';
+        }
+
+        function toggleQualityChip(btn, fieldKey) {
+            const isSelected = btn.getAttribute('data-selected') === '1';
+            if (isSelected) {
+                btn.setAttribute('data-selected', '0');
+                btn.style.background = 'var(--input-bg)';
+                btn.style.color = 'var(--text)';
+                btn.style.borderColor = 'var(--input-border)';
+            } else {
+                btn.setAttribute('data-selected', '1');
+                btn.style.background = 'var(--primary)';
+                btn.style.color = '#ffffff';
+                btn.style.borderColor = 'var(--primary)';
+            }
+            const container = document.getElementById(`dyn_chips_${fieldKey}`);
+            const input = document.getElementById(`dyn_input_${fieldKey}`);
+            if (!container || !input) return;
+            const selectedVals = [...container.querySelectorAll('.quality-chip[data-selected="1"]')]
+                .map(el => el.getAttribute('data-val'))
+                .filter(Boolean);
+            input.value = selectedVals.join(', ');
+            input.dispatchEvent(new Event('input', { bubbles: true }));
         }
 
         function renderDynamicForm(fields) {
@@ -1240,18 +1586,21 @@
             dynamicCalcFields = activeFields.filter(f => f.category === 'CALCULATED');
 
             const hasServices = Boolean(groupFormConfig?.features?.has_services);
+            const hasProjects = Boolean(groupFormConfig?.features?.has_projects);
 
             if (hasServices) {
                 let html = `
                 <div class="section-block">
                     <div class="section-title" style="display:flex; justify-content:space-between; align-items:center;">
-                        <span>📋 BÁO CÁO CÁC DỊCH VỤ</span>
-                        <span style="font-size:11px; font-weight:normal; color:var(--hint);">Cùng lúc nhiều dịch vụ</span>
+                        <span>📋 BÁO CÁO THEO DỰ ÁN VÀ DỊCH VỤ</span>
+                        <span style="font-size:11px; font-weight:normal; color:var(--hint);">Cùng lúc nhiều dự án & dịch vụ</span>
                     </div>
-                    <div id="multiServicesList"></div>
-                    <button type="button" class="btn-add-multi-service" onclick="addMultiServiceCard(null)">
-                        ➕ Thêm Dịch Vụ
+                    <div id="projectsContainer"></div>
+                    ${hasProjects ? `
+                    <button type="button" class="btn-add-project" onclick="addProjectSection('')">
+                        ➕ Thêm Dự Án Mới
                     </button>
+                    ` : ''}
                 </div>
 
                 <!-- Ghi chú chung -->
@@ -1297,32 +1646,21 @@
                             </div>
                         </div>
                         <div class="row-item calc-row">
-                            <div class="row-label" style="display:flex; flex-direction:column;">
-                                <span>Tổng chi tiêu cộng dồn</span>
-                                <span style="font-size:10px; color:var(--hint); font-family:monospace;">{tong_chi_tieu}</span>
-                            </div>
+                            <span class="row-label">Tổng chi tiêu cộng dồn</span>
                             <div class="calc-field-wrap">
                                 <span class="calc-val" id="dyn_calc_tong_chi_tieu_cong_don">0</span>
                                 <span class="calc-unit">đ</span>
-                                <span style="font-size:10.5px; color:var(--hint);"> - BOT TỰ ĐỘNG</span>
                             </div>
                         </div>
                         <div class="row-item calc-row">
-                            <div class="row-label" style="display:flex; flex-direction:column;">
-                                <span>Tổng DS cộng dồn</span>
-                                <span style="font-size:10px; color:var(--hint); font-family:monospace;">{tong_ds}</span>
-                            </div>
+                            <span class="row-label">Tổng DS cộng dồn</span>
                             <div class="calc-field-wrap">
                                 <span class="calc-val" id="dyn_calc_tong_ds_cong_don">0</span>
                                 <span class="calc-unit">đ</span>
-                                <span style="font-size:10.5px; color:var(--hint);"> - BOT TỰ ĐỘNG</span>
                             </div>
                         </div>
                         <div class="row-item calc-row">
-                            <div class="row-label" style="display:flex; flex-direction:column;">
-                                <span>% Ads cộng dồn</span>
-                                <span style="font-size:10px; color:var(--hint); font-family:monospace;">({tong_chi_tieu_cong_don} / {tong_ds_cong_don}) * 100</span>
-                            </div>
+                            <span class="row-label">% Ads cộng dồn</span>
                             <div class="calc-field-wrap">
                                 <span class="calc-val" id="dyn_calc_ty_le_ads_cong_don">0.0</span>
                                 <span class="calc-unit">%</span>
@@ -1350,38 +1688,58 @@
                 dynamicInputFields.forEach((f, idx) => {
                     const reqStar = f.required ? '<span style="color:#ef4444; margin-left:2px;">*</span>' : '';
                     if (f.data_type === 'currency' || f.type === 'currency') {
+                        const initVal = f.required ? '' : '0';
+                        const ph = f.required ? 'Bắt buộc' : '0';
                         html += `
                         <div class="row-item">
                             <label class="row-label" for="dyn_input_${f.key}">${idx + 1}. ${escapeAttr(f.label)}${reqStar}</label>
                             <div class="revenue-field-box">
-                                <input type="text" id="dyn_input_${f.key}" class="field-input-revenue dyn-input dyn-currency" data-key="${f.key}" value="0" inputmode="numeric" placeholder="0">
+                                <input type="text" id="dyn_input_${f.key}" class="field-input-revenue dyn-input dyn-currency" data-key="${f.key}" data-required="${f.required ? '1' : '0'}" value="${initVal}" inputmode="numeric" placeholder="${ph}">
                                 <span class="unit-badge">đ</span>
                             </div>
                         </div>
                         `;
                     } else if (f.data_type === 'percentage' || f.type === 'percentage') {
+                        const initVal = f.required ? '' : '0';
+                        const ph = f.required ? 'Bắt buộc' : '0';
                         html += `
                         <div class="row-item">
                             <label class="row-label" for="dyn_input_${f.key}">${idx + 1}. ${escapeAttr(f.label)}${reqStar}</label>
                             <div class="num-input-wrap">
-                                <input type="number" id="dyn_input_${f.key}" class="field-input-num dyn-input" data-key="${f.key}" min="0" value="0" inputmode="numeric">
+                                <input type="number" id="dyn_input_${f.key}" class="field-input-num dyn-input" data-key="${f.key}" data-required="${f.required ? '1' : '0'}" min="0" value="${initVal}" placeholder="${ph}" inputmode="numeric">
                                 <span class="unit-badge" style="margin-left: 4px;">%</span>
                             </div>
                         </div>
                         `;
                     } else if (f.data_type === 'text' || f.type === 'text') {
-                        html += `
-                        <div class="row-item">
-                            <label class="row-label" for="dyn_input_${f.key}">${idx + 1}. ${escapeAttr(f.label)}${reqStar}</label>
-                            <input type="text" id="dyn_input_${f.key}" class="dyn-input" data-key="${f.key}" style="padding: 6px 8px; border: 1px solid var(--input-border); border-radius: 6px; font-size: 13px; text-align: right; width: 140px;">
-                        </div>
-                        `;
+                        const hasOptions = Array.isArray(f.options) && f.options.length > 0;
+                        if (hasOptions) {
+                            const chipsHtml = f.options.map(opt => `
+                                <button type="button" class="quality-chip" data-field="${f.key}" data-val="${escapeAttr(opt)}" onclick="toggleQualityChip(this, '${f.key}')" style="padding:6px 10px;border-radius:999px;border:1px solid var(--input-border);background:var(--input-bg);color:var(--text);font-size:12px;font-weight:600;cursor:pointer;transition:all .15s;">${escapeAttr(opt)}</button>
+                            `).join('');
+                            html += `
+                            <div class="row-item" style="flex-direction:column;align-items:stretch;gap:8px;padding:10px 12px;">
+                                <label class="row-label" for="dyn_input_${f.key}">${idx + 1}. ${escapeAttr(f.label)}${reqStar}</label>
+                                <div style="display:flex;flex-wrap:wrap;gap:6px;" id="dyn_chips_${f.key}">${chipsHtml}</div>
+                                <input type="text" id="dyn_input_${f.key}" class="dyn-input" data-key="${f.key}" data-required="${f.required ? '1' : '0'}" placeholder="${escapeAttr(f.placeholder || 'Chọn nhanh ở trên hoặc nhập đánh giá chi tiết...')}" style="padding:8px 10px;border:1px solid var(--input-border);border-radius:8px;font-size:13px;width:100%;background:var(--input-bg);color:var(--text);">
+                            </div>
+                            `;
+                        } else {
+                            html += `
+                            <div class="row-item">
+                                <label class="row-label" for="dyn_input_${f.key}">${idx + 1}. ${escapeAttr(f.label)}${reqStar}</label>
+                                <input type="text" id="dyn_input_${f.key}" class="dyn-input" data-key="${f.key}" data-required="${f.required ? '1' : '0'}" placeholder="${escapeAttr(f.placeholder || '')}" style="padding: 6px 8px; border: 1px solid var(--input-border); border-radius: 6px; font-size: 13px; text-align: right; width: 150px;">
+                            </div>
+                            `;
+                        }
                     } else {
+                        const initVal = f.required ? '' : '0';
+                        const ph = f.required ? 'Bắt buộc' : '0';
                         html += `
                         <div class="row-item">
                             <label class="row-label" for="dyn_input_${f.key}">${idx + 1}. ${escapeAttr(f.label)}${reqStar}</label>
                             <div class="num-input-wrap">
-                                <input type="number" id="dyn_input_${f.key}" class="field-input-num dyn-input" data-key="${f.key}" min="0" value="0" inputmode="numeric">
+                                <input type="number" id="dyn_input_${f.key}" class="field-input-num dyn-input" data-key="${f.key}" data-required="${f.required ? '1' : '0'}" min="0" value="${initVal}" placeholder="${ph}" inputmode="numeric">
                             </div>
                         </div>
                         `;
@@ -1390,51 +1748,69 @@
                 html += `</div></div>`;
             }
 
-            // Section 2: Calculated fields
+            // Section 2: Calculated fields — Báo Cáo Cộng Dồn Tháng (dạng lưới KPI 2 cột nhỏ gọn, trực quan)
             if (dynamicCalcFields.length > 0) {
                 html += `
-                <div class="section-block">
-                    <div class="section-title">Chỉ Số Tự Động Tính</div>
-                    <div class="card-group">
+                <div class="section-block" style="margin-bottom:9px;">
+                    <div class="section-title" style="display:flex;align-items:center;justify-content:space-between;">
+                        <span>📊 Báo Cáo Cộng Dồn Tháng</span>
+                        <span style="font-size:10px;font-weight:600;color:var(--primary);text-transform:none;">KPI tự động</span>
+                    </div>
+                    <div class="card-group" style="padding:7px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;background:var(--card-bg);">
                 `;
                 dynamicCalcFields.forEach((f) => {
-                    const unit = (f.data_type === 'percentage' || f.type === 'percentage') ? '%' : ((f.data_type === 'currency' || f.type === 'currency') ? 'đ' : '');
+                    const isPct = (f.data_type === 'percentage' || f.type === 'percentage');
+                    const isCur = (f.data_type === 'currency' || f.type === 'currency');
+                    const unit = isPct ? '%' : (isCur ? 'đ' : '');
+                    const isHighlightTotal = f.key === 'tong_ds_thang' || f.key === 'ty_le_toi_thang' || f.key === 'ty_le_toi';
+                    const shortLabel = String(f.label || '')
+                        .replace(/cộng dồn tháng/gi, '')
+                        .replace(/cộng dồn/gi, '')
+                        .trim() || f.label;
+                    const tileBg = isPct
+                        ? 'rgba(16,185,129,0.07)'
+                        : (isHighlightTotal ? 'rgba(37,99,235,0.07)' : 'var(--input-bg)');
+                    const tileBorder = isPct
+                        ? 'rgba(16,185,129,0.22)'
+                        : (isHighlightTotal ? 'rgba(37,99,235,0.22)' : 'var(--border)');
+                    const valColor = isPct
+                        ? '#047857'
+                        : (isHighlightTotal ? 'var(--primary)' : 'var(--text)');
                     html += `
-                    <div class="row-item calc-row" id="row_calc_${f.key}">
-                        <div class="row-label" style="display:flex; flex-direction:column;">
-                            <span>${escapeAttr(f.label)}</span>
-                            ${f.formula ? `<span style="font-size: 10px; color: var(--hint); font-family: monospace;">${escapeAttr(f.formula)}</span>` : ''}
+                    <div class="calc-row" id="row_calc_${f.key}" style="padding:7px 8px;border-radius:9px;border:1px solid ${tileBorder};background:${tileBg};display:flex;flex-direction:column;gap:2px;min-width:0;">
+                        <span style="font-size:10.5px;font-weight:600;color:var(--hint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeAttr(f.label)}">${escapeAttr(shortLabel)}</span>
+                        <div style="display:flex;align-items:baseline;flex-wrap:wrap;gap:3px;">
+                            <span class="calc-val" id="dyn_calc_${f.key}" style="font-size:13.5px;font-weight:800;color:${valColor};line-height:1.2;">0</span>
+                            ${unit ? `<span class="calc-unit" style="font-size:10.5px;font-weight:700;color:var(--hint);">${unit}</span>` : ''}
                         </div>
-                        <div class="calc-field-wrap">
-                            <span class="calc-val" id="dyn_calc_${f.key}">0</span>
-                            ${unit ? `<span class="calc-unit">${unit}</span>` : ''}
-                            <span class="threshold-badge" id="dyn_badge_${f.key}" style="display: none;"></span>
-                        </div>
+                        <span class="threshold-badge" id="dyn_badge_${f.key}" style="display:none;font-size:9.5px;margin-top:1px;width:fit-content;"></span>
                     </div>
                     `;
                 });
                 html += `</div></div>`;
             }
 
-            // Section 3: Services toggle
-            html += `
-            <div class="service-toggle-card">
-                <label class="toggle-container" for="chkByService">
-                    <input type="checkbox" id="chkByService" onchange="toggleServiceSection()">
-                    <span class="toggle-label">🔍 Chia chi tiết theo Dịch Vụ</span>
-                </label>
-            </div>
-            <div id="serviceSection" class="service-section" style="display: none;">
-                <div class="service-header">
-                    <span class="service-title">📋 Phân Bổ Dịch Vụ</span>
-                    <span class="service-hint">Tự cộng dồn lên các ô Tổng</span>
+            // Section 3: Services toggle (chỉ hiện nếu nhóm bật has_services)
+            if (hasServices) {
+                html += `
+                <div class="service-toggle-card">
+                    <label class="toggle-container" for="chkByService">
+                        <input type="checkbox" id="chkByService" onchange="toggleServiceSection()">
+                        <span class="toggle-label">🔍 Chia chi tiết theo Dịch Vụ</span>
+                    </label>
                 </div>
-                <div id="serviceList"></div>
-                <button type="button" class="btn-add-service" onclick="addServiceRow()">
-                    ➕ Thêm Dịch Vụ
-                </button>
-            </div>
-            `;
+                <div id="serviceSection" class="service-section" style="display: none;">
+                    <div class="service-header">
+                        <span class="service-title">📋 Phân Bổ Dịch Vụ</span>
+                        <span class="service-hint">Tự cộng dồn lên các ô Tổng</span>
+                    </div>
+                    <div id="serviceList"></div>
+                    <button type="button" class="btn-add-service" onclick="addServiceRow()">
+                        ➕ Thêm Dịch Vụ
+                    </button>
+                </div>
+                `;
+            }
 
             const form = document.getElementById('reportForm');
             form.innerHTML = html;
@@ -1442,7 +1818,9 @@
             // Bind listeners for dyn-inputs
             form.querySelectorAll('.dyn-input').forEach(input => {
                 input.addEventListener('focus', function() {
-                    this.select();
+                    if (this.type === 'text' && typeof this.select === 'function') {
+                        try { this.select(); } catch (_) {}
+                    }
                 });
                 input.addEventListener('input', function() {
                     if (this.classList.contains('dyn-currency')) {
@@ -1452,7 +1830,10 @@
                     recalcDynamicForm();
                 });
                 input.addEventListener('blur', function() {
-                    if (this.value === '' && !this.classList.contains('dyn-currency')) this.value = '0';
+                    const isRequired = this.getAttribute('data-required') === '1';
+                    if (this.value === '' && !isRequired && this.type === 'number') {
+                        this.value = '0';
+                    }
                     recalcDynamicForm();
                 });
             });
@@ -1481,16 +1862,33 @@
             // Calculate hourly cumulative for active combo
             const hourlyCumulatives = getHourlyCumulativeForCurrentCombo();
 
+            const slotClean = String(currentSlot || '').toLowerCase().trim();
+            const isCumulativeSlot = !currentSlot || slotClean === '09h' || slotClean === '9h' || slotClean === 'daily';
+
             // 2. Evaluate all calculated fields
             dynamicCalcFields.forEach(f => {
                 let computed = 0;
                 if (f.formula) {
                     computed = evaluateFormulaClient(f.formula, values);
                 }
-                if (f.is_monthly_cumulative) {
-                    computed += monthlyPrevRevenue;
+                if (f.is_monthly_cumulative && isCumulativeSlot) {
+                    let prevMonthly = 0;
+                    if (f.formula) {
+                        const match = f.formula.match(/^\{([a-zA-Z0-9_]+)\}$/);
+                        if (match) {
+                            const baseVar = match[1];
+                            prevMonthly = Number(monthlyCumulativeData?.[baseVar] ?? monthlyCumulativeData?.[f.key] ?? (baseVar === 'tong_ds' || baseVar === 'tong_ds_thang' ? monthlyPrevRevenue : 0));
+                        } else if (monthlyCumulativeData?.[f.key] !== undefined && monthlyCumulativeData?.[f.key] !== null) {
+                            prevMonthly = Number(monthlyCumulativeData[f.key]) || 0;
+                        } else {
+                            prevMonthly = evaluateFormulaClient(f.formula, monthlyCumulativeData || {});
+                        }
+                    } else {
+                        prevMonthly = Number(monthlyCumulativeData?.[f.key] ?? (f.key === 'tong_ds_thang' ? monthlyPrevRevenue : 0));
+                    }
+                    computed = Number((computed + prevMonthly).toFixed(2));
                 }
-                if (f.is_hourly_cumulative) {
+                if (f.is_hourly_cumulative && isCumulativeSlot) {
                     let baseVar = f.key;
                     if (f.formula) {
                         const match = f.formula.match(/^\{([a-zA-Z0-9_]+)\}$/);
@@ -1532,10 +1930,10 @@
             // Update summary bar
             const isAds = dynamicFieldsConfig && dynamicFieldsConfig.some(f => f.key === 'tong_chi_tieu');
             if (isAds) {
-                const chiTieu = Number(values.tong_chi_tieu || 0);
+                const chiTieu = isCumulativeSlot ? Number(values.tong_chi_tieu_cong_don || values.tong_chi_tieu || 0) : Number(values.tong_chi_tieu || 0);
                 const chiTieuTrieu = (chiTieu / 1e6).toFixed(chiTieu % 1e6 === 0 ? 0 : 1);
-                const tyLeAds = Number(values.ty_le_ads_cong_don || 0).toFixed(1);
-                const ds = Number(values.tong_ds || values.tong_ds_cong_don || 0);
+                const tyLeAds = Number(values.ty_le_ads_cong_don || values.ty_le_ads || 0).toFixed(1);
+                const ds = isCumulativeSlot ? Number(values.tong_ds_cong_don || values.tong_ds || 0) : Number(values.tong_ds || 0);
                 const dsTrieu = (ds / 1e6).toFixed(ds % 1e6 === 0 ? 0 : 1);
 
                 const elSum1 = document.getElementById('sumLich');
@@ -1545,9 +1943,9 @@
                 const lbl2 = document.getElementById('lblSum2');
                 const lbl3 = document.getElementById('lblSum3');
 
-                if (lbl1) lbl1.innerText = 'Chi tiêu';
-                if (lbl2) lbl2.innerText = '% Ads c.dồn';
-                if (lbl3) lbl3.innerText = 'Doanh số';
+                if (lbl1) lbl1.innerText = isCumulativeSlot ? 'Chi tiêu c.dồn' : 'Chi tiêu';
+                if (lbl2) lbl2.innerText = isCumulativeSlot ? '% Ads c.dồn' : '% Ads';
+                if (lbl3) lbl3.innerText = isCumulativeSlot ? 'DS c.dồn' : 'Doanh số';
 
                 if (elSum1) elSum1.innerText = chiTieuTrieu + 'tr';
                 if (elSum2) elSum2.innerText = tyLeAds + '%';
@@ -1607,8 +2005,9 @@
             const isMultiSlot = config?.features?.schedule_mode === 'MULTI_SLOT';
             const hasProjects = Boolean(config?.features?.has_projects);
             const hasServices = Boolean(config?.features?.has_services);
+            const showTopProject = hasProjects && !hasServices;
 
-            if (!isMultiSlot && !hasProjects) {
+            if (!isMultiSlot && !showTopProject) {
                 container.style.display = 'none';
                 return;
             }
@@ -1636,7 +2035,7 @@
                 `;
             }
 
-            if (hasProjects) {
+            if (showTopProject) {
                 html += `
                 <div class="dimension-card">
                     <div class="dimension-select-box">
@@ -1771,14 +2170,16 @@
 
         async function saveNewService() {
             const txt = document.getElementById('txtNewService');
-            const name = (txt?.value || '').trim();
+            const rawName = (txt?.value || '').trim();
+            const name = normalizeServiceNameClient(rawName);
             if (!name) {
                 tg?.showAlert ? tg.showAlert('Vui lòng nhập tên dịch vụ!') : alert('Vui lòng nhập tên dịch vụ!');
                 return;
             }
             if (!groupFormConfig) groupFormConfig = {};
             if (!Array.isArray(groupFormConfig.services)) groupFormConfig.services = [];
-            if (!groupFormConfig.services.includes(name)) {
+            const normKey = name.normalize('NFC').toLowerCase();
+            if (!groupFormConfig.services.some(s => normalizeServiceNameClient(s).normalize('NFC').toLowerCase() === normKey)) {
                 groupFormConfig.services.push(name);
                 if (currentGroupId) {
                     try {
@@ -1793,34 +2194,51 @@
                 }
             }
             currentService = name;
-            renderDimensionControls(groupFormConfig);
+            renderDimensionsControls(groupFormConfig);
             hideNewServiceInput();
             loadReportForCurrentDimensions();
         }
 
         function loadReportForCurrentDimensions() {
             updateSlotStatusHint();
+            const hasServices = Boolean(groupFormConfig?.features?.has_services);
             const slotReports = (todayReports || []).filter(r => {
                 const matchSlot = !groupFormConfig?.features?.schedule_mode || groupFormConfig.features.schedule_mode !== 'MULTI_SLOT' || r.report_slot === currentSlot;
+                if (hasServices) {
+                    return matchSlot;
+                }
                 const matchPrj = !groupFormConfig?.features?.has_projects || (r.project_name || '') === (currentProject || '');
                 return matchSlot && matchPrj;
             });
 
             const btnSubmit = document.getElementById('btnSubmit');
 
-            if (groupFormConfig?.features?.has_services) {
-                const list = document.getElementById('multiServicesList');
-                if (list) {
-                    list.innerHTML = '';
+            if (hasServices) {
+                const container = document.getElementById('projectsContainer');
+                if (container) {
+                    container.innerHTML = '';
                     if (slotReports.length > 0) {
-                        slotReports.forEach((r, idx) => {
-                            addMultiServiceCard(r);
+                        const byProject = new Map();
+                        slotReports.forEach(r => {
+                            const pName = (r.project_name || '').trim();
+                            if (!byProject.has(pName)) {
+                                byProject.set(pName, []);
+                            }
+                            byProject.get(pName).push(r);
                         });
+
+                        byProject.forEach((pServices, pName) => {
+                            addProjectSection(pName, pServices);
+                        });
+
                         const noteEl = document.getElementById('dyn_general_ghi_chu');
                         const firstNote = slotReports.find(r => r.report_values?.ghi_chu || r.ghi_chu);
                         if (noteEl) noteEl.value = (firstNote ? (firstNote.report_values?.ghi_chu || firstNote.ghi_chu) : '') || '';
                     } else {
-                        addMultiServiceCard(null);
+                        const configuredProjects = Array.isArray(groupFormConfig?.projects) ? groupFormConfig.projects : [];
+                        const userProjects = Object.keys(employeeRecentServices || {});
+                        const defPrj = (userProjects.length > 0 ? userProjects[0] : (configuredProjects.length > 0 ? configuredProjects[0] : '')) || currentProject || '';
+                        addProjectSection(defPrj, []);
                         const noteEl = document.getElementById('dyn_general_ghi_chu');
                         if (noteEl) noteEl.value = '';
                     }
@@ -1873,13 +2291,16 @@
         function updateSlotStatusHint() {
             const hintEl = document.getElementById('slotStatusHint');
             if (!hintEl) return;
+            const hasServices = Boolean(groupFormConfig?.features?.has_services);
             const slotReports = (todayReports || []).filter(r => {
                 const matchSlot = !groupFormConfig?.features?.schedule_mode || groupFormConfig.features.schedule_mode !== 'MULTI_SLOT' || r.report_slot === currentSlot;
+                if (hasServices) return matchSlot;
                 const matchPrj = !groupFormConfig?.features?.has_projects || (r.project_name || '') === (currentProject || '');
                 return matchSlot && matchPrj;
             });
-            if (groupFormConfig?.features?.has_services) {
-                hintEl.innerText = slotReports.length > 0 ? `Đã nộp ${slotReports.length} dịch vụ` : 'Chưa nộp mốc này';
+            if (hasServices) {
+                const prjSet = new Set(slotReports.map(r => r.project_name || 'Chung'));
+                hintEl.innerText = slotReports.length > 0 ? `Đã nộp ${prjSet.size} dự án (${slotReports.length} DV)` : 'Chưa nộp mốc này';
                 hintEl.style.color = slotReports.length > 0 ? '#16a34a' : 'var(--hint)';
             } else {
                 hintEl.innerText = slotReports.length > 0 ? 'Đã nộp mốc này' : 'Chưa nộp mốc này';
@@ -2080,7 +2501,7 @@
         }
 
         async function initApp() {
-            let groupId = getParam('chat_id');
+            let groupId = getParam('group_id') || getParam('chat_id');
             const payload = getParam('payload') || tg?.initDataUnsafe?.start_param || '';
 
             if (payload && payload.startsWith('telesale_')) {
@@ -2108,10 +2529,36 @@
                 }
 
                 const tgUser = tg?.initDataUnsafe?.user;
-                const tgFullName = [tgUser?.first_name, tgUser?.last_name].filter(Boolean).join(' ') || tgUser?.username || 'Nhân sự Telesale';
+                const tgFullName = [tgUser?.first_name, tgUser?.last_name].filter(Boolean).join(' ') || tgUser?.username || 'Nhân sự';
                 employeeInfo = data.employee || { full_name: tgFullName };
                 monthlyPrevRevenue = data.monthlyPrevRevenue || 0;
+                monthlyCumulativeData = data.monthlyCumulative || {};
                 availableServices = data.services || [];
+                projectServices = data.projectServices || {};
+                employeeRecentServices = data.employeeRecentServices || {};
+
+                // Gộp danh mục dịch vụ từ formConfig nếu có
+                if (Array.isArray(data.formConfig?.services)) {
+                    data.formConfig.services.forEach(s => {
+                        const rawName = typeof s === 'string' ? s.trim() : (s.service_name || s.name || '').trim();
+                        const sName = normalizeServiceNameClient(rawName);
+                        if (sName && !availableServices.some(x => normalizeServiceNameClient(typeof x === 'string' ? x : (x.service_name || x.name)).normalize('NFC').toLowerCase() === sName.normalize('NFC').toLowerCase())) {
+                            availableServices.push(sName);
+                        }
+                    });
+                }
+                const seenAll = new Set();
+                const dedupAvailable = [];
+                availableServices.forEach(s => {
+                    const clean = normalizeServiceNameClient(typeof s === 'string' ? s : (s.service_name || s.name || ''));
+                    const norm = clean.normalize('NFC').toLowerCase();
+                    if (clean && !seenAll.has(norm)) {
+                        seenAll.add(norm);
+                        dedupAvailable.push(clean);
+                    }
+                });
+                availableServices = dedupAvailable;
+                availableServices.sort((a, b) => a.localeCompare(b, 'vi', { sensitivity: 'base' }));
 
                 const d = data.dateStr ? new Date(data.dateStr) : new Date();
                 const displayDate = `${d.getDate().toString().padStart(2, '0')}/${(d.getMonth() + 1).toString().padStart(2, '0')}/${d.getFullYear()}`;
@@ -2127,6 +2574,7 @@
                 if (data.formConfig?.fields && data.formConfig.fields.some(f => f.key === 'tong_chi_tieu')) {
                     const titleEl = document.getElementById('appHeaderTitle');
                     if (titleEl) titleEl.innerText = '📊 Báo Cáo Ads Theo Giờ';
+                    document.title = 'Báo Cáo Ads Theo Giờ';
                 }
 
                 if (data.formConfig?.features?.has_services) {
@@ -2262,41 +2710,68 @@
             }
 
             const tgUser = tg?.initDataUnsafe?.user;
-            const tgFullName = [tgUser?.first_name, tgUser?.last_name].filter(Boolean).join(' ') || tgUser?.username || 'Nhân sự Telesale';
+            const tgFullName = [tgUser?.first_name, tgUser?.last_name].filter(Boolean).join(' ') || tgUser?.username || 'Nhân sự';
 
             let payloadData = {};
             if (groupFormConfig?.features?.has_services) {
-                const services = [];
-                document.querySelectorAll('.multi-service-card').forEach(card => {
-                    const sel = card.querySelector('.svc-name-select');
-                    const customInp = card.querySelector('.svc-custom-name');
-                    let svcName = '';
-                    if (sel && sel.value === '__new__') {
-                        svcName = (customInp?.value || '').trim();
-                    } else if (sel) {
-                        svcName = (sel.value || '').trim();
+                const projects = [];
+                const allServices = [];
+
+                document.querySelectorAll('.project-section-card').forEach(prjCard => {
+                    const prjSel = prjCard.querySelector('.prj-name-select');
+                    const prjCustomInp = prjCard.querySelector('.prj-custom-name');
+                    let prjName = '';
+                    if (prjSel && prjSel.value === '__new__') {
+                        prjName = (prjCustomInp?.value || '').trim();
+                    } else if (prjSel) {
+                        prjName = (prjSel.value || '').trim();
                     }
-                    if (!svcName) return;
+                    if (!prjName && groupFormConfig?.features?.has_projects) {
+                        prjName = 'Dự án khác';
+                    }
 
-                    const report_values = {};
-                    card.querySelectorAll('.svc-input').forEach(inp => {
-                        const key = inp.dataset.key;
-                        if (inp.classList.contains('svc-currency')) {
-                            report_values[key] = Number(inp.value.replace(/\D/g, '') || 0);
-                        } else if (inp.classList.contains('svc-number')) {
-                            report_values[key] = Number(inp.value || 0);
-                        } else {
-                            report_values[key] = inp.value.trim();
+                    const projectServices = [];
+                    prjCard.querySelectorAll('.multi-service-card').forEach(card => {
+                        const sel = card.querySelector('.svc-name-select');
+                        const customInp = card.querySelector('.svc-custom-name');
+                        let svcName = '';
+                        if (sel && sel.value === '__new__') {
+                            svcName = (customInp?.value || '').trim();
+                        } else if (sel) {
+                            svcName = (sel.value || '').trim();
                         }
+                        if (!svcName) return;
+
+                        const report_values = {};
+                        card.querySelectorAll('.svc-input').forEach(inp => {
+                            const key = inp.dataset.key;
+                            if (inp.classList.contains('svc-currency')) {
+                                report_values[key] = Number(inp.value.replace(/\D/g, '') || 0);
+                            } else if (inp.classList.contains('svc-number')) {
+                                report_values[key] = Number(inp.value || 0);
+                            } else {
+                                report_values[key] = inp.value.trim();
+                            }
+                        });
+
+                        const item = {
+                            project_name: prjName,
+                            service_name: svcName,
+                            report_values
+                        };
+                        projectServices.push(item);
+                        allServices.push(item);
                     });
 
-                    services.push({
-                        service_name: svcName,
-                        report_values
-                    });
+                    if (projectServices.length > 0) {
+                        projects.push({
+                            project_name: prjName,
+                            services: projectServices
+                        });
+                    }
                 });
 
-                if (services.length === 0) {
+                if (allServices.length === 0) {
                     btn.disabled = false;
                     btn.innerText = currentSlot ? `⚡️ NỘP BÁO CÁO MỐC ${currentSlot}` : '⚡️ NỘP BÁO CÁO';
                     tg?.showAlert ? tg.showAlert('Vui lòng chọn hoặc nhập ít nhất 1 dịch vụ!') : alert('Vui lòng chọn hoặc nhập ít nhất 1 dịch vụ!');
@@ -2308,23 +2783,34 @@
                 payloadData = {
                     employee_name: employeeInfo?.full_name || tgFullName,
                     report_slot: currentSlot || null,
-                    project_name: currentProject || '',
-                    services,
+                    project_name: projects[0]?.project_name || '',
+                    projects,
+                    services: allServices,
                     ghi_chu: generalGhiChu
                 };
             } else if (dynamicFieldsConfig) {
                 const report_values = {};
-                dynamicInputFields.forEach(f => {
+                for (const f of dynamicInputFields) {
                     const el = document.getElementById(`dyn_input_${f.key}`);
-                    if (!el) return;
-                    if (f.data_type === 'currency' || f.type === 'currency') {
-                        report_values[f.key] = Number(el.value.replace(/\D/g, '') || 0);
-                    } else if (f.data_type === 'text' || f.type === 'text') {
-                        report_values[f.key] = el.value.trim();
-                    } else {
-                        report_values[f.key] = Number(el.value || 0);
+                    if (!el) continue;
+                    const rawText = String(el.value || '').trim();
+                    if (f.required && rawText === '') {
+                        btn.disabled = false;
+                        btn.innerText = currentSlot ? `⚡️ NỘP BÁO CÁO MỐC ${currentSlot}` : '⚡️ NỘP BÁO CÁO';
+                        showToast(`⚠️ Vui lòng điền đầy đủ "${f.label}" (bắt buộc)!`, 'error');
+                        el.focus();
+                        return;
                     }
-                });
+                    if (f.data_type === 'currency' || f.type === 'currency') {
+                        report_values[f.key] = Number(rawText.replace(/\D/g, '') || 0);
+                    } else if (f.data_type === 'text' || f.type === 'text') {
+                        report_values[f.key] = rawText;
+                    } else {
+                        report_values[f.key] = Number(rawText || 0);
+                    }
+                }
+                const derivedToi = report_values.tong_toi_hnay ?? ((Number(report_values.toi_moi) || 0) + (Number(report_values.toi_cu) || 0));
+                const derivedDs = report_values.tong_ds_hnay ?? ((Number(report_values.ds_moi) || 0) + (Number(report_values.ds_cu) || 0));
                 // Legacy fields mapping for backward compatibility
                 payloadData = {
                     employee_name: employeeInfo?.full_name || tgFullName,
@@ -2333,12 +2819,12 @@
                     service_name: currentService || '',
                     so_nhan: report_values.so_nhan ?? 0,
                     so_trung_knc_vang: report_values.so_trung_knc_vang ?? 0,
-                    lich_pv_moi: report_values.lich_pv_moi ?? 0,
+                    lich_pv_moi: report_values.lich_pv_moi ?? report_values.lich_hen_hom_nay ?? 0,
                     lich_pv_cu: report_values.lich_pv_cu ?? 0,
                     lich_ngay_mai: report_values.lich_ngay_mai ?? 0,
-                    tong_toi_hnay: report_values.tong_toi_hnay ?? 0,
+                    tong_toi_hnay: derivedToi,
                     tong_bong_hnay: report_values.tong_bong_hnay ?? 0,
-                    tong_ds_hnay: String(report_values.tong_ds_hnay ?? 0),
+                    tong_ds_hnay: String(derivedDs),
                     report_values,
                     services
                 };

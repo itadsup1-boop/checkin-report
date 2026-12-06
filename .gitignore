@@ -39,6 +39,7 @@ cloudflared.exe
 !package-lock.json
 
 # --- Backup & Tạm ---
+backups/
 *.zip
 *.tar.gz
 scratch_*.js
