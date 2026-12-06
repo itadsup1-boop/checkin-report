@@ -599,7 +599,8 @@ export function createPersonalDmReportService({
             });
             let msg = res.message;
             if (opts.custom_note) msg = `📝 <i>${escapeHtml(opts.custom_note)}</i>\n\n${msg}`;
-            sentContentHash = crypto.createHash('sha256').update(msg).digest('hex');
+            const hashSource = msg.replace(/^🕒.*$/gm, '').trim();
+            sentContentHash = crypto.createHash('sha256').update(hashSource).digest('hex');
 
             if (options?.onlyIfChanged) {
                 if (opts._last_sent_hash && opts._last_sent_hash === sentContentHash) {
@@ -621,7 +622,8 @@ export function createPersonalDmReportService({
             });
             let msg = buildLeadShareMessage(data);
             if (opts.custom_note) msg = `📝 <i>${escapeHtml(opts.custom_note)}</i>\n\n${msg}`;
-            sentContentHash = crypto.createHash('sha256').update(msg).digest('hex');
+            const hashSource = msg.replace(/^🕒.*$/gm, '').trim();
+            sentContentHash = crypto.createHash('sha256').update(hashSource).digest('hex');
 
             if (options?.onlyIfChanged) {
                 if (opts._last_sent_hash && opts._last_sent_hash === sentContentHash) {
