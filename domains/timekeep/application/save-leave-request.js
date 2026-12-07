@@ -129,14 +129,17 @@ async function sendPrivateLeaveNotifications({
     adminMsg += `\n👉 <a href="${webAdminUrl}">Mở Web Admin để xem & duyệt lịch nghỉ</a>`;
 
     const inlineKeyboard = [];
-    if (statusMode === 'PENDING') {
+    if (requestId && (statusMode === 'PENDING' || statusMode === 'AUTO_APPROVED')) {
+        inlineKeyboard.push([
+            { text: '✅ Phê duyệt', callback_data: `dm_approve_leave_${requestId}` },
+            { text: '❌ Từ chối', callback_data: `reject_leave_${requestId}` }
+        ]);
+        inlineKeyboard.push([
+            { text: '📋 Xem trên Web Admin', url: webAdminUrl }
+        ]);
+    } else if (statusMode === 'PENDING') {
         inlineKeyboard.push([
             { text: '📋 Mở Web Admin duyệt đơn', url: webAdminUrl }
-        ]);
-    } else if (requestId && statusMode === 'AUTO_APPROVED') {
-        inlineKeyboard.push([
-            { text: '📋 Xem trên Web Admin', url: webAdminUrl },
-            { text: 'Từ chối ❌', callback_data: `reject_leave_${requestId}` }
         ]);
     }
 

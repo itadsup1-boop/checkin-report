@@ -49,7 +49,8 @@ export function createReviewLeaveRequest({ pool, isSystemAdmin, isManager, momen
         }
 
         const isAutoReject = action === 'reject' && request.auto_accepted === true && request.status === 'APPROVED';
-        if (!isAutoReject && request.status !== 'PENDING') {
+        const isAutoConfirmApprove = action === 'approve' && request.auto_accepted === true && request.status === 'APPROVED';
+        if (!isAutoReject && !isAutoConfirmApprove && request.status !== 'PENDING') {
             return { ok: false, alert: true, message: `Yêu cầu này đã được xử lý trước đó (Trạng thái: ${request.status})!` };
         }
 
@@ -63,6 +64,11 @@ export function createReviewLeaveRequest({ pool, isSystemAdmin, isManager, momen
             if (outcome.result !== 'REJECTED') {
                 return { ok: false, alert: true, message: 'Đơn này không còn ở trạng thái có thể từ chối!' };
             }
+        } else if (isAutoConfirmApprove) {
+            await pool.query(
+                'UPDATE tk_leave_requests SET approved_by = $1 WHERE id = $2',
+                [adminName, requestId]
+            );
         } else {
             await repository.updateLegacyRequestStatus(pool, requestId, newStatus, adminName);
         }

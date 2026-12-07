@@ -6,10 +6,12 @@
  * `excuse_penalty_<uuid>` — tin nhắn cũ trong nhóm vẫn mang các nút này.
  */
 export function registerLeaveApprovalActions({ bot, requireGroupRole, reviewLeaveRequest, excusePenalty }) {
-    bot.action(/^(approve|reject)_leave_(.+)$/, async ctx => {
-        if (!(await requireGroupRole(ctx, 'timekeep'))) return;
+    bot.action(/^(dm_approve|approve|reject)_leave_(.+)$/, async ctx => {
+        const isPrivateDm = ctx.chat?.type === 'private';
+        if (!isPrivateDm && !(await requireGroupRole(ctx, 'timekeep'))) return;
         try {
-            const action = ctx.match[1];
+            const rawAction = ctx.match[1];
+            const action = rawAction === 'dm_approve' ? 'approve' : rawAction;
             const requestId = ctx.match[2];
             const clickerId = ctx.from.id.toString();
 
