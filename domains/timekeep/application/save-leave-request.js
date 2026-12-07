@@ -33,23 +33,32 @@ function requestTypeName(requestType, lateMinutes, targetTime) {
     return 'Nghỉ cả ngày 🟥';
 }
 
-const DEFAULT_LEAVE_NOTIFY_IDS = ['5491701007', '8634311806']; // Chỉ Sếp & Boss Hỗ Trợ
-
-function collectLeaveNotifyIds(requesterTelegramId = '') {
-    const raw = String(process.env.LEAVE_NOTIFY_IDS || '').trim();
-    const configuredIds = raw
-        ? raw.split(',').map(id => id.trim()).filter(Boolean)
-        : DEFAULT_LEAVE_NOTIFY_IDS;
-    const requesterStr = String(requesterTelegramId || '').trim();
-    const unique = new Set(configuredIds);
-    if (requesterStr) unique.delete(requesterStr);
-    return Array.from(unique);
+async function findSubscribedLeaveAlertRecipients({ pool, telegramGroupId, requesterTelegramId = '' }) {
+    if (!pool || !telegramGroupId) return [];
+    try {
+        const res = await pool.query(
+            `SELECT DISTINCT TRIM(recipient_telegram_id) AS recipient_telegram_id
+             FROM personal_dm_report_rules
+             WHERE is_active = TRUE
+               AND source_group_id = $1
+               AND TRIM(recipient_telegram_id) ~ '^[0-9]+$'
+               AND COALESCE((content_options->>'include_leave_alerts')::boolean, TRUE) = TRUE`,
+            [String(telegramGroupId)]
+        );
+        const requesterStr = String(requesterTelegramId || '').trim();
+        return res.rows
+            .map(r => String(r.recipient_telegram_id || '').trim())
+            .filter(id => id && id !== requesterStr);
+    } catch (err) {
+        console.error('[Leave Find Subscribed DM Recipients Error]:', err.message || err);
+        return [];
+    }
 }
 
 async function sendPrivateLeaveNotifications({
     bot,
-    repository,
-    groupId,
+    pool,
+    telegramGroupId,
     groupName,
     user,
     requesterTelegramId,
@@ -91,10 +100,14 @@ async function sendPrivateLeaveNotifications({
         }
     }
 
-    // 2. Chỉ gửi thông báo đơn nghỉ/đi muộn cho Sếp & Boss Hỗ Trợ (không gửi các tài khoản khác)
+    // 2. Chỉ gửi thông báo đơn nghỉ/đi muộn cho đúng các nick đã cấu hình theo dõi nhóm này trong "8. Báo cáo & Thông báo tự động"
     if (statusMode === 'AUTO_REJECTED') return;
 
-    const recipientIds = collectLeaveNotifyIds(requesterTelegramId);
+    const recipientIds = await findSubscribedLeaveAlertRecipients({
+        pool,
+        telegramGroupId,
+        requesterTelegramId
+    });
     if (recipientIds.length === 0) return;
 
     const header = statusMode === 'PENDING'
@@ -236,7 +249,7 @@ export function createSaveLeaveRequest({
                 }
 
                 await sendPrivateLeaveNotifications({
-                    bot, repository, groupId, groupName: group?.group_name,
+                    bot, pool, telegramGroupId, groupName: group?.group_name,
                     user, requesterTelegramId: telegramId, displayDate, typeLabel,
                     reason: cleanReason, proofUrl, publicBaseUrl,
                     statusMode: 'AUTO_REJECTED',
@@ -280,7 +293,7 @@ export function createSaveLeaveRequest({
             }
 
             await sendPrivateLeaveNotifications({
-                bot, repository, groupId, groupName: group?.group_name,
+                bot, pool, telegramGroupId, groupName: group?.group_name,
                 user, requesterTelegramId: telegramId, displayDate, typeLabel,
                 reason: cleanReason, proofUrl, publicBaseUrl,
                 statusMode: 'PENDING',
@@ -327,7 +340,7 @@ export function createSaveLeaveRequest({
         }
 
         await sendPrivateLeaveNotifications({
-            bot, repository, groupId, groupName: group?.group_name,
+            bot, pool, telegramGroupId, groupName: group?.group_name,
             user, requesterTelegramId: telegramId, displayDate, typeLabel,
             reason: cleanReason, proofUrl, publicBaseUrl,
             statusMode: 'AUTO_APPROVED',

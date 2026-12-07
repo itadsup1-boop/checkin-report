@@ -38,6 +38,7 @@ const CONTENT_PILLS = [
   { key: 'include_month', label: 'Cả tháng' },
   { key: 'include_missing_reporters', label: 'Chưa báo cáo' },
   { key: 'include_violations', label: '🚨 Vi phạm & Cơ chế' },
+  { key: 'include_leave_alerts', label: '🔔 Đơn nghỉ / Đi muộn' },
   { key: 'include_off_leave', label: 'OFF / Phép' },
   { key: 'include_lead_share', label: 'Kèm chia số' }
 ];
@@ -47,6 +48,7 @@ const DEFAULT_CONTENT = {
   include_month: true,
   include_missing_reporters: true,
   include_violations: true,
+  include_leave_alerts: true,
   include_off_leave: true,
   include_lead_share: false,
   custom_note: ''

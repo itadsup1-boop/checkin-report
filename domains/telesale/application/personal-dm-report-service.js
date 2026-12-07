@@ -119,6 +119,7 @@ export function createPersonalDmReportService({
             include_off_leave: Boolean(input.content_options?.include_off_leave),
             include_lead_share: Boolean(input.content_options?.include_lead_share),
             include_violations: input.content_options?.include_violations !== false,
+            include_leave_alerts: input.content_options?.include_leave_alerts !== false,
             sheet_url: String(input.content_options?.sheet_url || '').trim(),
             sheet_title: String(input.content_options?.sheet_title || '').trim(),
             sheet_mode: input.content_options?.sheet_mode === 'TABLE_RANGE' ? 'TABLE_RANGE' : 'AUTO_TODAY_ROW',
