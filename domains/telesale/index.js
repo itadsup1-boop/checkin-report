@@ -153,7 +153,7 @@ export function registerTelesaleModule({
             const userId = String(ctx.from?.id || '').trim();
             if (!userId) return;
             try {
-                if (typeof ctx.answerCbQuery === 'function') {
+                if (ctx.callbackQuery) {
                     await ctx.answerCbQuery('Đang quét lại toàn bộ dữ liệu mới nhất...').catch(() => {});
                 }
                 const waitMsg = await ctx.reply('🔄 <i>Đang quét lại toàn bộ dữ liệu mới nhất của tất cả nhóm đã chọn...</i>', {
