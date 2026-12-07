@@ -10,3 +10,11 @@ try {
 
 # 2. Chạy backup toàn bộ bảng dữ liệu & cấu hình ra backups/YYYY-MM-DD_HH-mm/
 & node scripts/auto-backup.mjs
+
+# 3. Tự động đẩy các commit code đã lưu lên GitHub (không bao giờ tự commit .env hay dữ liệu nhạy cảm)
+try {
+    $branch = (& git rev-parse --abbrev-ref HEAD).Trim()
+    if ($branch) {
+        & git push origin $branch | Out-Null
+    }
+} catch {}
