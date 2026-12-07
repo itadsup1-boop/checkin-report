@@ -4,9 +4,10 @@
  */
 
 import crypto from 'node:crypto';
-import { prepareConsolidatedTeamData, escapeHtml } from '../domain/telesale-messages.js';
+import { escapeHtml } from '../domain/telesale-messages.js';
 import { renderTeamTelesaleReportImage } from '../infrastructure/image/telesale-report-card-image.js';
 import { buildLeadShareMessage } from '../infrastructure/google-sheet/telesale-lead-share-reader.js';
+import { createUnifiedReportAggregator, getVnDateContext } from './unified-report-aggregator.js';
 
 const VALID_REPORT_TYPES = new Set(['telesale_team', 'lead_share', 'sheet_sync', 'branch_sales', 'attendance']);
 const VALID_TRIGGER_MODES = new Set(['FIXED_TIME', 'AFTER_ALL_CHECKOUT']);
@@ -16,26 +17,6 @@ function fmtVnd(val) {
     return `${Math.round(Number(val) || 0).toLocaleString('vi-VN')}đ`;
 }
 
-function getVnNowParts(nowFn) {
-    const currentDate = nowFn();
-    const vnDateObj = new Date(currentDate.getTime() + 7 * 3600 * 1000);
-    const dateStr = vnDateObj.toISOString().split('T')[0];
-    const [year, month, day] = dateStr.split('-');
-    const hours = String(vnDateObj.getUTCHours()).padStart(2, '0');
-    const minutes = String(vnDateObj.getUTCMinutes()).padStart(2, '0');
-    return {
-        dateStr,
-        year: Number(year),
-        month: Number(month),
-        day: Number(day),
-        displayDate: `${day}/${month}/${year}`,
-        fromDate: `${year}-${month}-01`,
-        monthLabel: `T${month}/${year}`,
-        timeStr: `${hours}:${minutes}`,
-        hourNum: Number(hours)
-    };
-}
-
 export function createPersonalDmReportService({
     pool,
     telesaleRepository,
@@ -43,6 +24,12 @@ export function createPersonalDmReportService({
     bot = null,
     now = () => new Date()
 }) {
+    const aggregator = createUnifiedReportAggregator({
+        pool,
+        telesaleRepository,
+        leadShareReader,
+        now
+    });
     async function listRules() {
         const res = await pool.query(
             `SELECT id, recipient_telegram_id, recipient_label, source_group_id, source_group_name,
@@ -316,168 +303,69 @@ export function createPersonalDmReportService({
         const opts = rule.content_options || {};
         if (opts.include_violations === false) return '';
 
-        const groupId = rule.source_group_id;
+        const snap = await aggregator.getViolationsSnapshot({
+            telegramGroupId: rule.source_group_id,
+            reportType: rule.report_type,
+            dateStr: vn.dateStr,
+            workingToday
+        });
+
         const warnings = [];
-
-        // 1. Quét toàn bộ lỗi vi phạm quy định công ty hôm nay (tk_penalties)
-        try {
-            const penRes = await pool.query(
-                `SELECT COALESCE(e.full_name, 'Nhân sự') AS name,
-                        p.violation_type,
-                        p.late_minutes,
-                        COALESCE(p.amount, 0)::numeric AS amount,
-                        COALESCE(p.reason, '') AS reason
-                 FROM tk_penalties p
-                 LEFT JOIN employees e ON e.id = p.user_id
-                 LEFT JOIN telegram_groups g ON g.id = p.group_id
-                 WHERE p.date = $2::date
-                   AND (
-                       g.telegram_group_id = $1
-                       OR p.user_id IN (
-                           SELECT e2.id FROM employees e2
-                           JOIN telegram_groups g2 ON g2.id = e2.group_id
-                           WHERE g2.telegram_group_id = $1
-                       )
-                   )
-                 ORDER BY p.created_at ASC`,
-                [groupId, vn.dateStr]
-            );
-            if (penRes.rows.length > 0) {
-                const totalPenalty = penRes.rows.reduce((s, r) => s + Number(r.amount || 0), 0);
-                warnings.push(`• <b>Vi phạm quy định / Phạt hôm nay (${penRes.rows.length} lỗi · ${fmtVnd(totalPenalty)}):</b>`);
-                for (const p of penRes.rows) {
-                    const detail = p.reason || p.violation_type || 'Vi phạm quy định';
-                    const lateTxt = Number(p.late_minutes) > 0 ? ` (${p.late_minutes}p)` : '';
-                    const amtTxt = Number(p.amount) > 0 ? ` — <b>-${fmtVnd(p.amount)}</b>` : '';
-                    warnings.push(`   - ${escapeHtml(p.name)}: ${escapeHtml(detail)}${lateTxt}${amtTxt}`);
-                }
+        if (snap.penalties.length > 0) {
+            warnings.push(`• <b>Vi phạm quy định / Phạt hôm nay (${snap.penalties.length} lỗi · ${fmtVnd(snap.totalPenaltyAmount)}):</b>`);
+            for (const p of snap.penalties) {
+                const detail = p.reason || p.violationType || 'Vi phạm quy định';
+                const lateTxt = p.lateMinutes > 0 ? ` (${p.lateMinutes}p)` : '';
+                const amtTxt = p.amount > 0 ? ` — <b>-${fmtVnd(p.amount)}</b>` : '';
+                warnings.push(`   - ${escapeHtml(p.name)}: ${escapeHtml(detail)}${lateTxt}${amtTxt}`);
             }
-        } catch (penErr) {
-            console.warn('[Personal DM Violations] Lỗi truy vấn tk_penalties:', penErr.message);
         }
-
-        // 2. Vi phạm cơ chế riêng theo loại báo cáo
-        if (rule.report_type === 'telesale_team') {
-            const missingReporters = workingToday
-                .filter(m => !m.hasReportedToday)
-                .map(m => m.full_name || 'Nhân sự');
-            if (missingReporters.length > 0) {
-                warnings.push(`• <b>Đi làm nhưng chưa nộp báo cáo (${missingReporters.length}):</b> ${missingReporters.map(escapeHtml).join(', ')}`);
-            }
-
-            // Đọc cảnh báo vi phạm cơ chế tỷ lệ chuyển đổi / cắt số từ tab Thông báo chia số
-            if (leadShareReader) {
-                try {
-                    const ls = await leadShareReader.readTodayLeadShare({
-                        spreadsheetId: DEFAULT_LEAD_SHARE_SHEET_ID,
-                        tabGid: 20261203,
-                        tabName: 'Thông báo chia số',
-                        displayDate: vn.displayDate
-                    });
-                    if (ls?.limitNotes && !ls.limitNotes.toLowerCase().includes('không có vi phạm')) {
-                        const noteItems = String(ls.limitNotes)
-                            .split(/\r?\n/)
-                            .map(s => s.trim())
-                            .filter(Boolean);
-                        if (noteItems.length > 0) {
-                            warnings.push(`• <b>Vi phạm cơ chế tỷ lệ chia số (${noteItems.length}):</b>`);
-                            noteItems.forEach(item => warnings.push(`   - ${escapeHtml(item)}`));
-                        }
-                    }
-                } catch (lsErr) {
-                    console.warn('[Personal DM Violations] Không đọc được ghi chú cơ chế chia số:', lsErr.message);
-                }
-            }
+        if (snap.missingReporters.length > 0) {
+            warnings.push(`• <b>Đi làm nhưng chưa nộp báo cáo (${snap.missingReporters.length}):</b> ${snap.missingReporters.map(escapeHtml).join(', ')}`);
+        }
+        if (snap.leadShareLimits.length > 0) {
+            warnings.push(`• <b>Vi phạm cơ chế tỷ lệ chia số (${snap.leadShareLimits.length}):</b>`);
+            snap.leadShareLimits.forEach(item => warnings.push(`   - ${escapeHtml(item)}`));
         }
 
         if (warnings.length === 0) {
             return `\n\n✅ <i>Không ghi nhận vi phạm quy định / cơ chế hôm nay.</i>`;
         }
-
         return `\n\n🚨 <b>CẢNH BÁO VI PHẠM QUY ĐỊNH &amp; CƠ CHẾ</b>\n${warnings.join('\n')}`;
     }
 
     async function buildBranchSalesMessage(rule, vn) {
         const opts = rule.content_options || {};
-        const groupId = rule.source_group_id;
-        const round1 = (v) => Math.round((Number(v) || 0) * 10) / 10;
-
-        const [todayRes, monthRes] = await Promise.all([
-            pool.query(
-                `SELECT COALESCE(e.full_name, r.staff_name, 'Nhân sự') AS name,
-                        COALESCE(NULLIF(r.form_values->>'don_moi', '')::numeric, 0) AS new_c,
-                        COALESCE(NULLIF(r.form_values->>'don_cu', '')::numeric, 0) AS old_c,
-                        COALESCE(NULLIF(r.form_values->>'ds_moi', '')::numeric, 0) AS new_rev,
-                        COALESCE(NULLIF(r.form_values->>'ds_cu', '')::numeric, 0) AS old_rev,
-                        COALESCE(NULLIF(r.form_values->>'ds_khach_1_lan', '')::numeric, 0) AS single_rev,
-                        COALESCE(NULLIF(r.form_values->>'ds_khach_lieu_trinh', '')::numeric, 0) AS pkg_rev,
-                        COALESCE(
-                            NULLIF(r.computed_values->>'tong_ds', '')::numeric,
-                            COALESCE(NULLIF(r.form_values->>'ds_moi', '')::numeric, 0) + COALESCE(NULLIF(r.form_values->>'ds_cu', '')::numeric, 0),
-                            0
-                        ) AS tot_rev
-                 FROM branch_daily_reports r
-                 LEFT JOIN employees e ON r.employee_id = e.id
-                 WHERE r.telegram_group_id = $1 AND r.report_date = $2::date
-                 ORDER BY tot_rev DESC, name ASC`,
-                [groupId, vn.dateStr]
-            ),
-            pool.query(
-                `SELECT COALESCE(e.full_name, r.staff_name, 'Nhân sự') AS name,
-                        COALESCE(SUM(COALESCE(NULLIF(r.form_values->>'don_moi', '')::numeric, 0)), 0) AS new_c,
-                        COALESCE(SUM(COALESCE(NULLIF(r.form_values->>'don_cu', '')::numeric, 0)), 0) AS old_c,
-                        COALESCE(SUM(COALESCE(NULLIF(r.form_values->>'ds_moi', '')::numeric, 0)), 0) AS new_rev,
-                        COALESCE(SUM(COALESCE(NULLIF(r.form_values->>'ds_cu', '')::numeric, 0)), 0) AS old_rev,
-                        COALESCE(SUM(COALESCE(NULLIF(r.form_values->>'ds_khach_1_lan', '')::numeric, 0)), 0) AS single_rev,
-                        COALESCE(SUM(COALESCE(NULLIF(r.form_values->>'ds_khach_lieu_trinh', '')::numeric, 0)), 0) AS pkg_rev,
-                        COALESCE(SUM(COALESCE(
-                            NULLIF(r.computed_values->>'tong_ds', '')::numeric,
-                            COALESCE(NULLIF(r.form_values->>'ds_moi', '')::numeric, 0) + COALESCE(NULLIF(r.form_values->>'ds_cu', '')::numeric, 0),
-                            0
-                        )), 0) AS tot_rev
-                 FROM branch_daily_reports r
-                 LEFT JOIN employees e ON r.employee_id = e.id
-                 WHERE r.telegram_group_id = $1
-                   AND r.report_date >= $2::date AND r.report_date <= $3::date
-                 GROUP BY COALESCE(e.full_name, r.staff_name, 'Nhân sự')
-                 ORDER BY tot_rev DESC, name ASC`,
-                [groupId, vn.fromDate, vn.dateStr]
-            )
-        ]);
+        const snap = await aggregator.getBranchSalesSnapshot({
+            telegramGroupId: rule.source_group_id,
+            dateStr: vn.dateStr
+        });
 
         const lines = [
-            `💰 <b>BÁO CÁO DOANH SỐ — ${escapeHtml(rule.source_group_name || groupId)}</b> (${vn.displayDate})`
+            `💰 <b>BÁO CÁO DOANH SỐ — ${escapeHtml(rule.source_group_name || rule.source_group_id)}</b> (${vn.displayDate})`
         ];
         if (opts.custom_note) lines.push(`📝 <i>${escapeHtml(opts.custom_note)}</i>`);
 
         if (opts.include_today !== false) {
-            const sumTodayRev = todayRes.rows.reduce((s, r) => s + Number(r.tot_rev || 0), 0);
-            const sumTodayNewC = round1(todayRes.rows.reduce((s, r) => s + Number(r.new_c || 0), 0));
-            const sumTodayOldC = round1(todayRes.rows.reduce((s, r) => s + Number(r.old_c || 0), 0));
-            const sumTodayCust = round1(sumTodayNewC + sumTodayOldC);
-            lines.push('', `📅 <b>HÔM NAY (${vn.displayDate}):</b> ${sumTodayCust} khách (M:${sumTodayNewC}/C:${sumTodayOldC}) · <b>${fmtVnd(sumTodayRev)}</b>`);
-            if (todayRes.rows.length === 0) {
+            const t = snap.today;
+            lines.push('', `📅 <b>HÔM NAY (${vn.displayDate}):</b> ${t.totalC} khách (M:${t.newC}/C:${t.oldC}) · <b>${fmtVnd(t.totalRev)}</b>`);
+            if (t.rows.length === 0) {
                 lines.push('• Chưa có báo cáo hôm nay');
             } else {
-                todayRes.rows.forEach((r, idx) => {
-                    const totC = round1(Number(r.new_c || 0) + Number(r.old_c || 0));
-                    lines.push(`${idx + 1}. <b>${escapeHtml(r.name)}</b>: Đón ${totC} (M:${round1(r.new_c)}/C:${round1(r.old_c)}) · <b>${fmtVnd(r.tot_rev)}</b>`);
+                t.rows.forEach((r, idx) => {
+                    lines.push(`${idx + 1}. <b>${escapeHtml(r.name)}</b>: Đón ${r.totalC} (M:${r.newC}/C:${r.oldC}) · <b>${fmtVnd(r.totRev)}</b>`);
                 });
             }
         }
 
         if (opts.include_month !== false) {
-            const sumMonthRev = monthRes.rows.reduce((s, r) => s + Number(r.tot_rev || 0), 0);
-            const sumMonthNewC = round1(monthRes.rows.reduce((s, r) => s + Number(r.new_c || 0), 0));
-            const sumMonthOldC = round1(monthRes.rows.reduce((s, r) => s + Number(r.old_c || 0), 0));
-            const sumMonthCust = round1(sumMonthNewC + sumMonthOldC);
-            lines.push('', `📊 <b>LŨY KẾ ${vn.monthLabel}:</b> ${sumMonthCust} khách (M:${sumMonthNewC}/C:${sumMonthOldC}) · <b>${fmtVnd(sumMonthRev)}</b>`);
-            if (monthRes.rows.length === 0) {
+            const m = snap.month;
+            lines.push('', `📊 <b>LŨY KẾ ${vn.monthLabel}:</b> ${m.totalC} khách (M:${m.newC}/C:${m.oldC}) · <b>${fmtVnd(m.totalRev)}</b>`);
+            if (m.rows.length === 0) {
                 lines.push('• Chưa có dữ liệu tháng này');
             } else {
-                monthRes.rows.forEach((r, idx) => {
-                    const totC = round1(Number(r.new_c || 0) + Number(r.old_c || 0));
-                    lines.push(`${idx + 1}. <b>${escapeHtml(r.name)}</b>: Đón ${totC} (M:${round1(r.new_c)}/C:${round1(r.old_c)}) · <b>${fmtVnd(r.tot_rev)}</b>`);
+                m.rows.forEach((r, idx) => {
+                    lines.push(`${idx + 1}. <b>${escapeHtml(r.name)}</b>: Đón ${r.totalC} (M:${r.newC}/C:${r.oldC}) · <b>${fmtVnd(r.totRev)}</b>`);
                 });
             }
         }
@@ -487,53 +375,24 @@ export function createPersonalDmReportService({
 
     async function buildAttendanceMessage(rule, vn) {
         const opts = rule.content_options || {};
-        const groupId = rule.source_group_id;
-
-        const empsRes = await pool.query(
-            `SELECT e.id, e.full_name,
-                    TO_CHAR(MIN(ci.check_in_time) AT TIME ZONE 'Asia/Bangkok', 'HH24:MI') AS checkin_time,
-                    TO_CHAR(MAX(ci.checkout_time) AT TIME ZONE 'Asia/Bangkok', 'HH24:MI') AS checkout_time,
-                    MAX(s.shift_type) AS shift_type,
-                    BOOL_OR(lr.id IS NOT NULL) AS on_leave
-             FROM employees e
-             JOIN telegram_groups g ON g.id = e.group_id
-             LEFT JOIN tk_check_ins ci ON ci.user_id = e.id AND ci.date = $2::date
-             LEFT JOIN tk_schedules s ON s.user_id = e.id AND s.date = $2::date
-             LEFT JOIN tk_leave_requests lr ON lr.user_id = e.id AND lr.date = $2::date AND lr.status IN ('approved', 'pending')
-             WHERE g.telegram_group_id = $1 AND e.is_active = TRUE
-             GROUP BY e.id, e.full_name
-             ORDER BY e.full_name ASC`,
-            [groupId, vn.dateStr]
-        );
-
-        const worked = [];
-        const missing = [];
-        const offLeave = [];
-
-        for (const row of empsRes.rows) {
-            const isOff = String(row.shift_type || '').toUpperCase() === 'OFF';
-            if (row.on_leave || isOff) {
-                offLeave.push(`${row.full_name} (${row.on_leave ? 'Nghỉ phép' : 'OFF'})`);
-            } else if (row.checkin_time) {
-                worked.push(`${row.full_name} (${row.checkin_time}${row.checkout_time ? ` → ${row.checkout_time}` : ' · chưa checkout'})`);
-            } else {
-                missing.push(row.full_name);
-            }
-        }
+        const snap = await aggregator.getAttendanceSnapshot({
+            telegramGroupId: rule.source_group_id,
+            dateStr: vn.dateStr
+        });
 
         const lines = [
-            `🕒 <b>BÁO CÁO CHẤM CÔNG — ${escapeHtml(rule.source_group_name || groupId)}</b> (${vn.displayDate})`
+            `🕒 <b>BÁO CÁO CHẤM CÔNG — ${escapeHtml(rule.source_group_name || rule.source_group_id)}</b> (${vn.displayDate})`
         ];
         if (opts.custom_note) lines.push(`📝 <i>${escapeHtml(opts.custom_note)}</i>`);
-        lines.push('', `✅ <b>Đi làm (${worked.length}):</b>`);
-        if (worked.length === 0) lines.push('• Chưa có nhân sự check-in');
-        else worked.forEach(w => lines.push(`• ${escapeHtml(w)}`));
+        lines.push('', `✅ <b>Đi làm (${snap.worked.length}):</b>`);
+        if (snap.worked.length === 0) lines.push('• Chưa có nhân sự check-in');
+        else snap.worked.forEach(w => lines.push(`• ${escapeHtml(w.label)}`));
 
         if (opts.include_missing_reporters !== false) {
-            lines.push('', `⚠️ <b>Chưa chấm công (${missing.length}):</b> ${missing.length > 0 ? missing.map(escapeHtml).join(', ') : 'Không có'}`);
+            lines.push('', `⚠️ <b>Chưa chấm công (${snap.missing.length}):</b> ${snap.missing.length > 0 ? snap.missing.map(escapeHtml).join(', ') : 'Không có'}`);
         }
-        if (opts.include_off_leave && offLeave.length > 0) {
-            lines.push('', `🏖 <b>Nghỉ OFF / Phép (${offLeave.length}):</b> ${offLeave.map(escapeHtml).join(', ')}`);
+        if (opts.include_off_leave && snap.offLeave.length > 0) {
+            lines.push('', `🏖 <b>Nghỉ OFF / Phép (${snap.offLeave.length}):</b> ${snap.offLeave.map(o => escapeHtml(o.label)).join(', ')}`);
         }
 
         return lines.join('\n');
@@ -547,7 +406,7 @@ export function createPersonalDmReportService({
             throw new Error('Bot Telegram chưa sẵn sàng để gửi báo cáo cá nhân.');
         }
 
-        const vn = getVnNowParts(now);
+        const vn = getVnDateContext(now);
         const opts = rule.content_options || {};
         const groupId = rule.source_group_id;
         const recipientId = String(rule.recipient_telegram_id).trim();
@@ -643,21 +502,15 @@ export function createPersonalDmReportService({
             msg += await buildViolationsWarningBlock({ rule, vn });
             await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
         } else {
-            // Mặc định: telesale_team (ảnh PNG 2 bảng + thống kê chưa báo cáo)
-            const [summaryRes, monthlyReports] = await Promise.all([
-                opts.include_today !== false && telesaleRepository?.getDailyGroupSummary
-                    ? telesaleRepository.getDailyGroupSummary(groupId, vn.dateStr, null)
-                    : Promise.resolve({ reports: [] }),
-                opts.include_month !== false && telesaleRepository?.getMonthlyEmployeeSummary
-                    ? telesaleRepository.getMonthlyEmployeeSummary({ telegramGroupId: groupId, fromDate: vn.fromDate, toDate: vn.dateStr })
-                    : Promise.resolve([])
-            ]);
-
-            const todayReports = summaryRes?.reports || [];
-            const teamData = prepareConsolidatedTeamData({
-                todayReports: opts.include_today !== false ? todayReports : [],
-                monthlyReports: opts.include_month !== false ? monthlyReports : []
+            // Mặc định: telesale_team (đọc từ UnifiedReportAggregator — 1 nguồn sự thật duy nhất)
+            const snap = await aggregator.getTelesaleTeamSnapshot({
+                telegramGroupId: groupId,
+                dateStr: vn.dateStr,
+                includeToday: opts.include_today !== false,
+                includeMonth: opts.include_month !== false
             });
+            const { todayReports, teamData, missingReporters, offOrLeaveNames } = snap;
+            const effectiveWorkingToday = snap.workingToday;
 
             const captionLines = [
                 `📊 <b>BÁO CÁO ${escapeHtml(rule.source_group_name || 'TELESALE')} — ${vn.displayDate}</b>`
@@ -666,24 +519,16 @@ export function createPersonalDmReportService({
                 captionLines.push(`📝 <i>${escapeHtml(opts.custom_note)}</i>`);
             }
             if (opts.include_missing_reporters !== false) {
-                const missingReporters = workingToday
-                    .filter(m => !m.hasReportedToday)
-                    .map(m => m.full_name || 'Nhân sự');
                 if (missingReporters.length > 0) {
                     captionLines.push(`⚠️ <b>Chưa báo cáo (${missingReporters.length}):</b> ${missingReporters.map(escapeHtml).join(', ')}`);
-                } else if (workingToday.length > 0) {
-                    captionLines.push(`✅ <b>Đủ báo cáo:</b> ${workingToday.length}/${workingToday.length} nhân sự đi làm đã nộp`);
+                } else if (effectiveWorkingToday.length > 0) {
+                    captionLines.push(`✅ <b>Đủ báo cáo:</b> ${effectiveWorkingToday.length}/${effectiveWorkingToday.length} nhân sự đi làm đã nộp`);
                 } else {
                     captionLines.push(`ℹ️ Hôm nay đã nộp: <b>${todayReports.length}</b> báo cáo`);
                 }
             }
-            if (opts.include_off_leave) {
-                const offNames = mappings
-                    .filter(m => m.attendance?.isOff || m.attendance?.isOnLeave)
-                    .map(m => m.full_name || 'Nhân sự');
-                if (offNames.length > 0) {
-                    captionLines.push(`🏖 <i>Nghỉ OFF / Phép (${offNames.length}): ${offNames.map(escapeHtml).join(', ')}</i>`);
-                }
+            if (opts.include_off_leave && offOrLeaveNames.length > 0) {
+                captionLines.push(`🏖 <i>Nghỉ OFF / Phép (${offOrLeaveNames.length}): ${offOrLeaveNames.map(escapeHtml).join(', ')}</i>`);
             }
 
             const caption = captionLines.join('\n');
@@ -699,7 +544,7 @@ export function createPersonalDmReportService({
             }
 
             // Gửi khối Cảnh báo vi phạm quy định & cơ chế (nếu bật)
-            const violationsBlock = await buildViolationsWarningBlock({ rule, vn, workingToday });
+            const violationsBlock = await buildViolationsWarningBlock({ rule, vn, workingToday: effectiveWorkingToday });
             if (violationsBlock) {
                 await bot.telegram.sendMessage(recipientId, violationsBlock.trim(), {
                     parse_mode: 'HTML',
@@ -747,7 +592,7 @@ export function createPersonalDmReportService({
     }
 
     async function runDueRulesTick() {
-        const vn = getVnNowParts(now);
+        const vn = getVnDateContext(now);
         const rules = await listRules();
         const activeRules = rules.filter(r => r.is_active);
         const minuteNum = Number(vn.timeStr.split(':')[1]);
