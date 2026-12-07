@@ -1109,7 +1109,7 @@ export function createTelesaleRepository({ pool }) {
              WHERE (lr.user_id = $1 OR ($2::text IS NOT NULL AND EXISTS (
                  SELECT 1 FROM employees e WHERE e.id = lr.user_id AND e.telegram_id = $2
              )))
-             AND lr.date = $3::date AND lr.status IN ('approved', 'pending')
+             AND lr.date = $3::date AND UPPER(lr.status) IN ('APPROVED', 'PENDING')
              LIMIT 1`,
             [employeeId || null, telegramId ? String(telegramId) : null, targetDate]
         );
@@ -1170,7 +1170,7 @@ export function createTelesaleRepository({ pool }) {
              WHERE (lr.user_id = $1 OR ($2::text IS NOT NULL AND EXISTS (
                  SELECT 1 FROM employees e WHERE e.id = lr.user_id AND e.telegram_id = $2
              )))
-             AND lr.date = $3::date AND lr.status IN ('approved', 'pending')
+             AND lr.date = $3::date AND UPPER(lr.status) IN ('APPROVED', 'PENDING')
              LIMIT 1`,
             [employeeId || null, telegramId ? String(telegramId) : null, targetDate]
         );

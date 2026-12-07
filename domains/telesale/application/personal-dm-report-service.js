@@ -116,6 +116,7 @@ export function createPersonalDmReportService({
                 ? String(input.content_options.watch_until_time)
                 : '08:30',
             _last_sent_hash: String(input.content_options?._last_sent_hash || ''),
+            _last_sent_message_id: input.content_options?._last_sent_message_id || null,
             custom_note: String(input.content_options?.custom_note || '').trim()
         };
 
@@ -442,6 +443,7 @@ export function createPersonalDmReportService({
         }
 
         let sentContentHash = '';
+        let sentMessageId = null;
 
         if (rule.report_type === 'sheet_sync') {
             if (!leadShareReader?.readGenericSheetNotification) {
@@ -496,11 +498,55 @@ export function createPersonalDmReportService({
         } else if (rule.report_type === 'branch_sales') {
             let msg = await buildBranchSalesMessage(rule, vn);
             msg += await buildViolationsWarningBlock({ rule, vn });
-            await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
+            const hashSource = msg.replace(/^🕒.*$/gm, '').trim();
+            sentContentHash = crypto.createHash('sha256').update(hashSource).digest('hex');
+
+            if (options?.onlyIfChanged && opts._last_sent_hash && opts._last_sent_hash === sentContentHash) {
+                return { sent: false, reason: 'unchanged' };
+            }
+            msg += `\n\n🕒 <i>Cập nhật tự động lúc: ${vn.timeStr} (${vn.displayDate})</i>`;
+
+            if (options?.editInPlace && opts._last_sent_message_id && typeof bot?.telegram?.editMessageText === 'function') {
+                try {
+                    await bot.telegram.editMessageText(recipientId, opts._last_sent_message_id, undefined, msg, {
+                        parse_mode: 'HTML',
+                        disable_web_page_preview: true
+                    });
+                    sentMessageId = opts._last_sent_message_id;
+                } catch (_) {
+                    const sent = await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
+                    sentMessageId = sent?.message_id || null;
+                }
+            } else {
+                const sent = await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
+                sentMessageId = sent?.message_id || null;
+            }
         } else if (rule.report_type === 'attendance') {
             let msg = await buildAttendanceMessage(rule, vn);
             msg += await buildViolationsWarningBlock({ rule, vn });
-            await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
+            const hashSource = msg.replace(/^🕒.*$/gm, '').trim();
+            sentContentHash = crypto.createHash('sha256').update(hashSource).digest('hex');
+
+            if (options?.onlyIfChanged && opts._last_sent_hash && opts._last_sent_hash === sentContentHash) {
+                return { sent: false, reason: 'unchanged' };
+            }
+            msg += `\n\n🕒 <i>Cập nhật tự động lúc: ${vn.timeStr} (${vn.displayDate})</i>`;
+
+            if (options?.editInPlace && opts._last_sent_message_id && typeof bot?.telegram?.editMessageText === 'function') {
+                try {
+                    await bot.telegram.editMessageText(recipientId, opts._last_sent_message_id, undefined, msg, {
+                        parse_mode: 'HTML',
+                        disable_web_page_preview: true
+                    });
+                    sentMessageId = opts._last_sent_message_id;
+                } catch (_) {
+                    const sent = await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
+                    sentMessageId = sent?.message_id || null;
+                }
+            } else {
+                const sent = await bot.telegram.sendMessage(recipientId, msg, { parse_mode: 'HTML', disable_web_page_preview: true });
+                sentMessageId = sent?.message_id || null;
+            }
         } else {
             // Mặc định: telesale_team (đọc từ UnifiedReportAggregator — 1 nguồn sự thật duy nhất)
             const snap = await aggregator.getTelesaleTeamSnapshot({
@@ -571,9 +617,11 @@ export function createPersonalDmReportService({
         }
 
         if (!isManual && rule.id) {
-            const nextOpts = sentContentHash
-                ? { ...(rule.content_options || {}), _last_sent_hash: sentContentHash }
-                : (rule.content_options || {});
+            const nextOpts = {
+                ...(rule.content_options || {}),
+                ...(sentContentHash ? { _last_sent_hash: sentContentHash } : {}),
+                ...(sentMessageId ? { _last_sent_message_id: sentMessageId } : {})
+            };
             await pool.query(
                 `UPDATE personal_dm_report_rules
                  SET last_sent_date = $1::date, last_sent_at = NOW(), content_options = $2::jsonb, updated_at = NOW()
@@ -604,12 +652,18 @@ export function createPersonalDmReportService({
                 const watchChanges = isSheetRule && rule.content_options?.watch_sheet_changes !== false;
                 const watchUntil = rule.content_options?.watch_until_time || '08:30';
 
-                // Nếu đã gửi hôm nay rồi và là lịch đồng bộ Sheet có bật tự quét trước giờ chốt (vd 08:30):
-                // Quét lại theo chu kỳ watch_interval_minutes (mặc định 5 phút), chỉ gửi nếu dữ liệu Sheet thay đổi.
+                // Nếu đã gửi hôm nay rồi:
+                // 1) Lịch đồng bộ Sheet: quét lại theo watch_interval_minutes đến watchUntil (mặc định 08:30)
+                // 2) Lịch Chấm công / Doanh số Cơ sở: tự động quét lại mỗi 5 phút đến 22:00 và cập nhật trực tiếp
+                //    trên tin nhắn đã gửi (editInPlace) khi có người check-in muộn, check-out, hoặc xin nghỉ đột xuất!
                 if (alreadySentToday) {
-                    const watchInterval = Math.max(1, Math.min(60, Number(rule.content_options?.watch_interval_minutes) || 5));
-                    if (watchChanges && minuteNum % watchInterval === 0 && vn.timeStr > rule.send_time && vn.timeStr <= watchUntil) {
-                        await executeRule(rule, { onlyIfChanged: true, force: false, checkAllCheckedOut: false });
+                    if (watchChanges) {
+                        const watchInterval = Math.max(1, Math.min(60, Number(rule.content_options?.watch_interval_minutes) || 5));
+                        if (minuteNum % watchInterval === 0 && vn.timeStr > rule.send_time && vn.timeStr <= watchUntil) {
+                            await executeRule(rule, { onlyIfChanged: true, force: false, checkAllCheckedOut: false });
+                        }
+                    } else if ((rule.report_type === 'attendance' || rule.report_type === 'branch_sales') && minuteNum % 5 === 0 && vn.hourNum < 22) {
+                        await executeRule(rule, { onlyIfChanged: true, editInPlace: true, force: false, checkAllCheckedOut: false });
                     }
                     continue;
                 }

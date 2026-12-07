@@ -192,12 +192,13 @@ export function createUnifiedReportAggregator({
                     TO_CHAR(MIN(ci.check_in_time) AT TIME ZONE 'Asia/Bangkok', 'HH24:MI') AS checkin_time,
                     TO_CHAR(MAX(ci.checkout_time) AT TIME ZONE 'Asia/Bangkok', 'HH24:MI') AS checkout_time,
                     MAX(s.shift_type) AS shift_type,
-                    BOOL_OR(lr.id IS NOT NULL) AS on_leave
+                    MAX(CASE WHEN UPPER(lr.status) IN ('APPROVED', 'PENDING') THEN lr.request_type END) AS leave_type,
+                    BOOL_OR(UPPER(lr.status) IN ('APPROVED', 'PENDING')) AS on_leave
              FROM employees e
              JOIN telegram_groups g ON g.id = e.group_id
              LEFT JOIN tk_check_ins ci ON ci.user_id = e.id AND ci.date = $2::date
              LEFT JOIN tk_schedules s ON s.user_id = e.id AND s.date = $2::date
-             LEFT JOIN tk_leave_requests lr ON lr.user_id = e.id AND lr.date = $2::date AND lr.status IN ('approved', 'pending')
+             LEFT JOIN tk_leave_requests lr ON lr.user_id = e.id AND lr.date = $2::date AND UPPER(lr.status) IN ('APPROVED', 'PENDING')
              WHERE g.telegram_group_id = $1
                AND e.is_active = TRUE
                AND COALESCE(e.is_exempt_checkin, FALSE) = FALSE
@@ -212,17 +213,29 @@ export function createUnifiedReportAggregator({
 
         for (const row of empsRes.rows) {
             const isOff = String(row.shift_type || '').toUpperCase() === 'OFF';
-            if (row.on_leave || isOff) {
-                offLeave.push({ name: row.full_name, label: `${row.full_name} (${row.on_leave ? 'Nghỉ phép' : 'OFF'})` });
+            const leaveType = String(row.leave_type || '').toUpperCase();
+            const isLateLeave = leaveType === 'LATE';
+            const isFullOrHalfLeave = Boolean(row.on_leave) && !isLateLeave;
+
+            if (isFullOrHalfLeave) {
+                const leaveNote = leaveType === 'HALF_DAY_AM'
+                    ? 'Nghỉ sáng'
+                    : (leaveType === 'HALF_DAY_PM' ? 'Nghỉ chiều' : 'Nghỉ đột xuất / phép');
+                const ciSuffix = row.checkin_time ? ` · đã check-in ${row.checkin_time}` : '';
+                offLeave.push({ name: row.full_name, label: `${row.full_name} (${leaveNote}${ciSuffix})` });
+            } else if (isOff && !row.checkin_time) {
+                offLeave.push({ name: row.full_name, label: `${row.full_name} (OFF)` });
             } else if (row.checkin_time) {
+                const lateNote = isLateLeave ? ' · xin đi muộn' : '';
                 worked.push({
                     name: row.full_name,
                     checkinTime: row.checkin_time,
                     checkoutTime: row.checkout_time || null,
-                    label: `${row.full_name} (${row.checkin_time}${row.checkout_time ? ` → ${row.checkout_time}` : ' · chưa checkout'})`
+                    label: `${row.full_name} (${row.checkin_time}${row.checkout_time ? ` → ${row.checkout_time}` : ' · chưa checkout'}${lateNote})`
                 });
             } else {
-                missing.push(row.full_name);
+                const lateNote = isLateLeave ? ' (đã xin đi muộn)' : '';
+                missing.push(`${row.full_name}${lateNote}`);
             }
         }
 
