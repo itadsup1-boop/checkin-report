@@ -78,12 +78,13 @@ export function registerPersonalDmReportRoutes({
         }
     });
 
-    // Quét mới & gửi cập nhật toàn bộ báo cáo hệ thống (cho 1 nơi nhận hoặc toàn bộ các lịch đang bật)
+    // Quét mới & gửi cập nhật toàn bộ báo cáo hệ thống (có thể lọc theo danh mục: all | attendance | revenue | sale | marketing)
     app.post('/api/admin/personal-dm-reports/refresh-all', authMiddleware, requireGeneral, async (req, res) => {
         try {
-            const { recipientTelegramId } = req.body || {};
+            const { recipientTelegramId, category = 'all' } = req.body || {};
             const result = await personalDmReportService.refreshAllRules({
-                recipientTelegramId: recipientTelegramId || null
+                recipientTelegramId: recipientTelegramId || null,
+                category
             });
             res.json({
                 success: true,

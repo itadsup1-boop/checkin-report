@@ -17,6 +17,27 @@ function fmtVnd(val) {
     return `${Math.round(Number(val) || 0).toLocaleString('vi-VN')}đ`;
 }
 
+export function classifyRuleCategory(rule) {
+    const type = String(rule?.report_type || '').toLowerCase();
+    const gName = String(rule?.source_group_name || '').toLowerCase();
+    const title = String(rule?.content_options?.sheet_title || '').toLowerCase();
+
+    if (type === 'attendance') return 'attendance';
+    if (type === 'branch_sales') return 'revenue';
+    if (
+        gName.includes('ads')
+        || gName.includes('mkt')
+        || gName.includes('marketing')
+        || gName.includes('chi tiêu')
+        || title.includes('mkt')
+        || title.includes('marketing')
+        || title.includes('ads')
+    ) {
+        return 'marketing';
+    }
+    return 'sale';
+}
+
 export function createPersonalDmReportService({
     pool,
     telesaleRepository,
@@ -684,14 +705,17 @@ export function createPersonalDmReportService({
     }
 
     /**
-     * Quét lại toàn bộ dữ liệu mới nhất của tất cả nhóm & trường đã chọn cho 1 nick (hoặc toàn hệ thống).
+     * Quét lại toàn bộ dữ liệu mới nhất của tất cả nhóm & trường đã chọn cho 1 nick (hoặc toàn hệ thống),
+     * hỗ trợ lọc theo danh mục: 'all' | 'attendance' | 'revenue' | 'sale' | 'marketing'.
      */
-    async function refreshAllRules({ recipientTelegramId = null } = {}) {
+    async function refreshAllRules({ recipientTelegramId = null, category = 'all' } = {}) {
         const vn = getVnDateContext(now);
         const allRules = await listRules();
+        const cat = String(category || 'all').toLowerCase();
         const targetRules = allRules.filter(r =>
             r.is_active
             && (!recipientTelegramId || String(r.recipient_telegram_id) === String(recipientTelegramId))
+            && (cat === 'all' || classifyRuleCategory(r) === cat)
         );
 
         let sentCount = 0;
@@ -706,12 +730,24 @@ export function createPersonalDmReportService({
         }
 
         return {
+            category: cat,
             total: targetRules.length,
             sentCount,
             errors,
             timeStr: vn.timeStr,
             displayDate: vn.displayDate
         };
+    }
+
+    async function getCategoryCountsForRecipient(recipientTelegramId) {
+        const allRules = await listRules();
+        const mine = allRules.filter(r => r.is_active && String(r.recipient_telegram_id) === String(recipientTelegramId));
+        const counts = { attendance: 0, revenue: 0, sale: 0, marketing: 0, total: mine.length };
+        for (const r of mine) {
+            const c = classifyRuleCategory(r);
+            if (counts[c] !== undefined) counts[c] += 1;
+        }
+        return counts;
     }
 
     return {
@@ -725,6 +761,7 @@ export function createPersonalDmReportService({
         syncRulesForRecipient,
         executeRule,
         refreshAllRules,
+        getCategoryCountsForRecipient,
         runDueRulesTick
     };
 }

@@ -146,31 +146,82 @@ export function registerTelesaleModule({
         bot
     });
 
-    // Nút bấm & lệnh trong DM Trợ Lí Cá Nhân: "🔄 Cập nhật toàn bộ báo cáo hệ thống"
+    // Nút bấm & lệnh trong DM Trợ Lí Cá Nhân: "🔄 Cập nhật toàn bộ báo cáo hệ thống" (chia 4 danh mục + Tất cả)
     if (bot) {
-        const triggerDmRefresh = async (ctx) => {
+        const CATEGORY_LABELS = {
+            all: 'Tất cả danh mục',
+            attendance: '🕒 Check-in / Check-out',
+            revenue: '💰 Báo cáo Doanh số',
+            sale: '📞 Báo cáo Sale',
+            marketing: '📣 Báo cáo Marketing'
+        };
+
+        const showDmRefreshCategories = async (ctx) => {
             if (ctx.chat?.type !== 'private') return;
             const userId = String(ctx.from?.id || '').trim();
             if (!userId) return;
             try {
-                if (ctx.callbackQuery) {
-                    await ctx.answerCbQuery('Đang quét lại toàn bộ dữ liệu mới nhất...').catch(() => {});
-                }
-                const waitMsg = await ctx.reply('🔄 <i>Đang quét lại toàn bộ dữ liệu mới nhất của tất cả nhóm đã chọn...</i>', {
-                    parse_mode: 'HTML'
-                });
-                const res = await personalDmReportService.refreshAllRules({ recipientTelegramId: userId });
-                if (waitMsg?.message_id) {
-                    await ctx.telegram.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
-                }
-                if (res.total === 0) {
+                const counts = await personalDmReportService.getCategoryCountsForRecipient(userId);
+                if (counts.total === 0) {
                     await ctx.reply('ℹ️ Tài khoản của bạn chưa được cấu hình nhóm báo cáo nào trong mục <b>8. Báo cáo &amp; Thông báo tự động</b> trên Web Admin.', {
                         parse_mode: 'HTML'
                     });
                     return;
                 }
                 await ctx.reply(
-                    `✅ <b>Đã quét &amp; cập nhật toàn bộ ${res.sentCount}/${res.total} báo cáo</b> lúc <b>${res.timeStr}</b> (${res.displayDate}).`,
+                    '📊 <b>CHỌN DANH MỤC CẬP NHẬT BÁO CÁO HỆ THỐNG</b>\n<i>Hệ thống sẽ quét lại toàn bộ dữ liệu mới nhất theo danh mục bạn chọn:</i>',
+                    {
+                        parse_mode: 'HTML',
+                        reply_markup: {
+                            inline_keyboard: [
+                                [
+                                    { text: `🕒 Check-in / Check-out (${counts.attendance})`, callback_data: 'dm_refresh_cat:attendance' },
+                                    { text: `💰 Báo cáo Doanh số (${counts.revenue})`, callback_data: 'dm_refresh_cat:revenue' }
+                                ],
+                                [
+                                    { text: `📞 Báo cáo Sale (${counts.sale})`, callback_data: 'dm_refresh_cat:sale' },
+                                    { text: `📣 Báo cáo Marketing (${counts.marketing})`, callback_data: 'dm_refresh_cat:marketing' }
+                                ],
+                                [
+                                    { text: `🔄 Cập nhật TẤT CẢ (${counts.total})`, callback_data: 'dm_refresh_cat:all' }
+                                ]
+                            ]
+                        }
+                    }
+                );
+            } catch (err) {
+                console.error('[Personal DM Category Menu Error]:', err.message || err);
+                await ctx.reply(`❌ Lỗi mở danh mục báo cáo: ${err.message || 'Không xác định'}`);
+            }
+        };
+
+        const executeDmRefresh = async (ctx, category = 'all') => {
+            if (ctx.chat?.type !== 'private') return;
+            const userId = String(ctx.from?.id || '').trim();
+            if (!userId) return;
+            const catLabel = CATEGORY_LABELS[category] || CATEGORY_LABELS.all;
+            try {
+                if (ctx.callbackQuery) {
+                    await ctx.answerCbQuery(`Đang quét ${catLabel}...`).catch(() => {});
+                }
+                const waitMsg = await ctx.reply(`🔄 <i>Đang quét lại toàn bộ dữ liệu mới nhất cho danh mục <b>${catLabel}</b>...</i>`, {
+                    parse_mode: 'HTML'
+                });
+                const res = await personalDmReportService.refreshAllRules({
+                    recipientTelegramId: userId,
+                    category
+                });
+                if (waitMsg?.message_id) {
+                    await ctx.telegram.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
+                }
+                if (res.total === 0) {
+                    await ctx.reply(`ℹ️ Chưa có nhóm báo cáo nào thuộc danh mục <b>${catLabel}</b> trong cấu hình của bạn.`, {
+                        parse_mode: 'HTML'
+                    });
+                    return;
+                }
+                await ctx.reply(
+                    `✅ <b>Đã quét &amp; cập nhật ${res.sentCount}/${res.total} báo cáo</b> (${catLabel}) lúc <b>${res.timeStr}</b> (${res.displayDate}).`,
                     {
                         parse_mode: 'HTML',
                         reply_markup: {
@@ -186,9 +237,10 @@ export function registerTelesaleModule({
             }
         };
 
-        bot.hears('🔄 Cập nhật toàn bộ báo cáo hệ thống', triggerDmRefresh);
-        bot.command(['capnhat', 'refresh'], triggerDmRefresh);
-        bot.action('dm_refresh_all_reports', triggerDmRefresh);
+        bot.hears('🔄 Cập nhật toàn bộ báo cáo hệ thống', showDmRefreshCategories);
+        bot.command(['capnhat', 'refresh'], showDmRefreshCategories);
+        bot.action(/^dm_refresh_cat:(all|attendance|revenue|sale|marketing)$/, (ctx) => executeDmRefresh(ctx, ctx.match[1]));
+        bot.action('dm_refresh_all_reports', (ctx) => executeDmRefresh(ctx, 'all'));
     }
 
     const summarizeDailyTelesale = createSummarizeDailyTelesale({
