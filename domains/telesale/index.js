@@ -146,6 +146,51 @@ export function registerTelesaleModule({
         bot
     });
 
+    // Nút bấm & lệnh trong DM Trợ Lí Cá Nhân: "🔄 Cập nhật toàn bộ báo cáo hệ thống"
+    if (bot) {
+        const triggerDmRefresh = async (ctx) => {
+            if (ctx.chat?.type !== 'private') return;
+            const userId = String(ctx.from?.id || '').trim();
+            if (!userId) return;
+            try {
+                if (typeof ctx.answerCbQuery === 'function') {
+                    await ctx.answerCbQuery('Đang quét lại toàn bộ dữ liệu mới nhất...').catch(() => {});
+                }
+                const waitMsg = await ctx.reply('🔄 <i>Đang quét lại toàn bộ dữ liệu mới nhất của tất cả nhóm đã chọn...</i>', {
+                    parse_mode: 'HTML'
+                });
+                const res = await personalDmReportService.refreshAllRules({ recipientTelegramId: userId });
+                if (waitMsg?.message_id) {
+                    await ctx.telegram.deleteMessage(ctx.chat.id, waitMsg.message_id).catch(() => {});
+                }
+                if (res.total === 0) {
+                    await ctx.reply('ℹ️ Tài khoản của bạn chưa được cấu hình nhóm báo cáo nào trong mục <b>8. Báo cáo &amp; Thông báo tự động</b> trên Web Admin.', {
+                        parse_mode: 'HTML'
+                    });
+                    return;
+                }
+                await ctx.reply(
+                    `✅ <b>Đã quét &amp; cập nhật toàn bộ ${res.sentCount}/${res.total} báo cáo</b> lúc <b>${res.timeStr}</b> (${res.displayDate}).`,
+                    {
+                        parse_mode: 'HTML',
+                        reply_markup: {
+                            keyboard: [[{ text: '🔄 Cập nhật toàn bộ báo cáo hệ thống' }]],
+                            resize_keyboard: true,
+                            is_persistent: true
+                        }
+                    }
+                );
+            } catch (err) {
+                console.error('[Personal DM Refresh Error]:', err.message || err);
+                await ctx.reply(`❌ Lỗi khi quét báo cáo: ${err.message || 'Không xác định'}`);
+            }
+        };
+
+        bot.hears('🔄 Cập nhật toàn bộ báo cáo hệ thống', triggerDmRefresh);
+        bot.command(['capnhat', 'refresh'], triggerDmRefresh);
+        bot.action('dm_refresh_all_reports', triggerDmRefresh);
+    }
+
     const summarizeDailyTelesale = createSummarizeDailyTelesale({
         telesaleRepository,
         bot

@@ -76,6 +76,7 @@ export default function PersonalDmReportsManagement() {
   const [contacts, setContacts] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [refreshingSystem, setRefreshingSystem] = useState(false);
   const [testingId, setTestingId] = useState(null);
   const [notice, setNotice] = useState(null);
 
@@ -388,6 +389,25 @@ export default function PersonalDmReportsManagement() {
     setDirty(true);
   };
 
+  // Quét lại toàn bộ dữ liệu mới nhất và gửi cập nhật tất cả các lịch đang bật
+  const handleRefreshAllSystem = async () => {
+    setRefreshingSystem(true);
+    setNotice(null);
+    try {
+      const res = await axios.post(
+        `${API_URL}/admin/personal-dm-reports/refresh-all`,
+        {},
+        { headers: authHeader() }
+      );
+      setNotice({ type: 'success', text: res.data?.message || 'Đã quét & cập nhật toàn bộ báo cáo hệ thống!' });
+      await loadData(selectedRecipientId);
+    } catch (err) {
+      setNotice({ type: 'error', text: err.response?.data?.error || 'Quét cập nhật toàn bộ hệ thống thất bại.' });
+    } finally {
+      setRefreshingSystem(false);
+    }
+  };
+
   // Gửi thử TẤT CẢ lịch đang tích của nơi nhận hiện tại (tự lưu trước nếu có thay đổi)
   const handleTestAllForCurrent = async () => {
     if (!selectedRecipientId || draftItems.length === 0) {
@@ -529,15 +549,26 @@ export default function PersonalDmReportsManagement() {
             Chọn <b>Người nhận</b> hoặc <b>Nhóm Telegram</b> bên trái → tích chọn nhóm báo cáo / dán <b>Link Google Sheet</b> (chia số, chia ca...) bên phải → bấm Lưu 1 lần.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => loadData(selectedRecipientId)}
-          disabled={loading}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 shrink-0"
-        >
-          <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-          <span>Tải lại</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleRefreshAllSystem}
+            disabled={refreshingSystem || loading}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-indigo-700 active:scale-95 transition disabled:opacity-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${refreshingSystem ? 'animate-spin' : ''}`} />
+            <span>{refreshingSystem ? 'Đang quét toàn bộ hệ thống...' : 'Cập nhật toàn bộ báo cáo hệ thống'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => loadData(selectedRecipientId)}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+          >
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            <span>Tải lại</span>
+          </button>
+        </div>
       </div>
 
       {notice && (

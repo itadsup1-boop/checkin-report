@@ -683,6 +683,37 @@ export function createPersonalDmReportService({
         }
     }
 
+    /**
+     * Quét lại toàn bộ dữ liệu mới nhất của tất cả nhóm & trường đã chọn cho 1 nick (hoặc toàn hệ thống).
+     */
+    async function refreshAllRules({ recipientTelegramId = null } = {}) {
+        const vn = getVnDateContext(now);
+        const allRules = await listRules();
+        const targetRules = allRules.filter(r =>
+            r.is_active
+            && (!recipientTelegramId || String(r.recipient_telegram_id) === String(recipientTelegramId))
+        );
+
+        let sentCount = 0;
+        const errors = [];
+        for (const rule of targetRules) {
+            try {
+                await executeRule(rule, { manual: true, force: true });
+                sentCount += 1;
+            } catch (err) {
+                errors.push(`${rule.source_group_name || rule.source_group_id}: ${err.message || 'Lỗi'}`);
+            }
+        }
+
+        return {
+            total: targetRules.length,
+            sentCount,
+            errors,
+            timeStr: vn.timeStr,
+            displayDate: vn.displayDate
+        };
+    }
+
     return {
         listRules,
         getRuleById,
@@ -693,6 +724,7 @@ export function createPersonalDmReportService({
         deleteRule,
         syncRulesForRecipient,
         executeRule,
+        refreshAllRules,
         runDueRulesTick
     };
 }

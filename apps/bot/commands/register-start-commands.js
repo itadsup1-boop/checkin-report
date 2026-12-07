@@ -557,6 +557,29 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                         }
                     );
                 } else {
+                    // Kiểm tra xem tài khoản này có đang đăng ký nhận báo cáo tự động trong Trợ Lí Cá Nhân không
+                    try {
+                        const dmRuleCheck = await pool.query(
+                            `SELECT COUNT(*)::int AS cnt FROM personal_dm_report_rules WHERE recipient_telegram_id = $1 AND is_active = TRUE`,
+                            [String(ctx.from.id)]
+                        );
+                        if (Number(dmRuleCheck.rows[0]?.cnt || 0) > 0) {
+                            await ctx.reply(
+                                `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
+                                `Bấm nút <b>🔄 Cập nhật toàn bộ báo cáo hệ thống</b> bên dưới bất cứ lúc nào để hệ thống quét lại toàn bộ dữ liệu mới nhất của tất cả các nhóm bạn đang theo dõi:`,
+                                {
+                                    parse_mode: 'HTML',
+                                    reply_markup: {
+                                        keyboard: [[{ text: '🔄 Cập nhật toàn bộ báo cáo hệ thống' }]],
+                                        resize_keyboard: true,
+                                        is_persistent: true
+                                    }
+                                }
+                            );
+                            return;
+                        }
+                    } catch (_) { }
+
                     // Kiểm tra xem nhân sự có thuộc role Telesale không để tiện mở form trực tiếp
                     let isTelesaleEmp = false;
                     try {

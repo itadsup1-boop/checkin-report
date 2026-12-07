@@ -78,6 +78,24 @@ export function registerPersonalDmReportRoutes({
         }
     });
 
+    // Quét mới & gửi cập nhật toàn bộ báo cáo hệ thống (cho 1 nơi nhận hoặc toàn bộ các lịch đang bật)
+    app.post('/api/admin/personal-dm-reports/refresh-all', authMiddleware, requireGeneral, async (req, res) => {
+        try {
+            const { recipientTelegramId } = req.body || {};
+            const result = await personalDmReportService.refreshAllRules({
+                recipientTelegramId: recipientTelegramId || null
+            });
+            res.json({
+                success: true,
+                message: `Đã quét mới & cập nhật ${result.sentCount}/${result.total} báo cáo lúc ${result.timeStr}${result.errors.length > 0 ? ` (${result.errors.length} lỗi)` : ''}.`,
+                result
+            });
+        } catch (err) {
+            console.error('[Personal DM API] Lỗi cập nhật toàn bộ báo cáo:', err.message || err);
+            res.status(500).json({ success: false, error: err.message || 'Không thể cập nhật toàn bộ báo cáo' });
+        }
+    });
+
     // Gửi thử trực tiếp từ nháp (không cần bấm Lưu trước vẫn test được ngay)
     app.post('/api/admin/personal-dm-reports/test-draft', authMiddleware, requireGeneral, async (req, res) => {
         try {
