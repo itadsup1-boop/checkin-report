@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { setupKpiBot } from '../kpi_features.js';
 import { syncGroupsOnStartup } from '../jobs/sync-groups-on-startup.js';
+import { reconcileLeftOrKickedMembers } from '../commands/group-registration-audit.js';
 
 export function startBotRuntime({ bot, botApp, pool, isCompanyHoliday }) {
     const isDocker = fs.existsSync('/.dockerenv');
@@ -59,9 +60,29 @@ export function startBotRuntime({ bot, botApp, pool, isCompanyHoliday }) {
     let launchAttempts = 0;
     const launchBot = () => {
         launchAttempts += 1;
-        bot.launch().then(() => {
-            console.log('[Telegraf] Bot Chấm công đã sẵn sàng...');
+        bot.launch({
+            allowedUpdates: [
+                'message',
+                'edited_message',
+                'channel_post',
+                'edited_channel_post',
+                'callback_query',
+                'my_chat_member',
+                'chat_member'
+            ]
+        }).then(() => {
+            console.log('[Telegraf] Bot Chấm công đã sẵn sàng (đã bật chat_member)...');
             syncGroupsOnStartup({ bot, pool });
+            setTimeout(() => {
+                reconcileLeftOrKickedMembers({ bot, pool }).catch((e) => {
+                    console.warn('[MemberReconcile Startup Error]:', e.message || e);
+                });
+            }, 10_000).unref();
+            setInterval(() => {
+                reconcileLeftOrKickedMembers({ bot, pool }).catch((e) => {
+                    console.warn('[MemberReconcile Interval Error]:', e.message || e);
+                });
+            }, 30 * 60 * 1000).unref();
         }).catch((err) => {
             console.error(`[Telegraf Error] Lỗi khởi động Bot (lần ${launchAttempts}):`, err.message);
             if (launchAttempts < 5) {
