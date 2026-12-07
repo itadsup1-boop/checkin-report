@@ -7,7 +7,10 @@ export function registerTelesaleAdminRoutes({
     app,
     telesaleRepository,
     sendTelesaleReminder,
-    adminAuth
+    sendLeadShareNotification = null,
+    sendPersonalTeamSummaryDM = null,
+    adminAuth,
+    telesaleSheetSync = null
 }) {
     if (!app || !telesaleRepository) return;
 
@@ -134,6 +137,58 @@ export function registerTelesaleAdminRoutes({
         } catch (err) {
             console.error('[Telesale Admin API] Lỗi gửi nhắc nhở:', err.message || err);
             res.status(500).json({ success: false, error: err.message || 'Lỗi gửi nhắc nhở' });
+        }
+    });
+
+    // 5b. Gửi thử Thông báo chia số tới nhóm Team Page ngay từ Web Admin
+    app.post('/api/admin/telesale/send-lead-share', authMiddleware, requireGeneral, async (req, res) => {
+        try {
+            const { telegramGroupId, targetGroupId } = req.body || {};
+            if (!telegramGroupId) {
+                return res.status(400).json({ success: false, error: 'Thiếu telegramGroupId' });
+            }
+            if (!sendLeadShareNotification) {
+                return res.status(501).json({ success: false, error: 'Chức năng gửi Thông báo chia số chưa được kích hoạt trên API server' });
+            }
+            const result = await sendLeadShareNotification(telegramGroupId, {
+                manual: true,
+                force: true,
+                targetGroupId: targetGroupId || undefined
+            });
+            res.json({
+                success: true,
+                message: `Đã gửi Thông báo chia số tới nhóm ${result.targetChatId} thành công.`,
+                result
+            });
+        } catch (err) {
+            console.error('[Telesale Admin API] Lỗi gửi Thông báo chia số:', err.message || err);
+            res.status(500).json({ success: false, error: err.message || 'Lỗi gửi Thông báo chia số' });
+        }
+    });
+
+    // 5c. Gửi thử Báo cáo Toàn Team về các ID Telegram cá nhân (DM) ngay từ Web Admin
+    app.post('/api/admin/telesale/send-personal-dm-report', authMiddleware, requireGeneral, async (req, res) => {
+        try {
+            const { telegramGroupId, recipients } = req.body || {};
+            if (!telegramGroupId) {
+                return res.status(400).json({ success: false, error: 'Thiếu telegramGroupId' });
+            }
+            if (!sendPersonalTeamSummaryDM) {
+                return res.status(501).json({ success: false, error: 'Chức năng gửi Báo cáo DM cá nhân chưa được kích hoạt trên API server' });
+            }
+            const result = await sendPersonalTeamSummaryDM(telegramGroupId, {
+                manual: true,
+                force: true,
+                recipients: Array.isArray(recipients) && recipients.length > 0 ? recipients : undefined
+            });
+            res.json({
+                success: true,
+                message: `Đã gửi Báo cáo Toàn Team tới ${result.sentCount}/${result.totalRecipients} nick Telegram cá nhân.`,
+                result
+            });
+        } catch (err) {
+            console.error('[Telesale Admin API] Lỗi gửi Báo cáo DM cá nhân:', err.message || err);
+            res.status(500).json({ success: false, error: err.message || 'Lỗi gửi Báo cáo DM cá nhân' });
         }
     });
 

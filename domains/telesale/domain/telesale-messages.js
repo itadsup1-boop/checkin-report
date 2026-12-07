@@ -71,6 +71,12 @@ export function buildDynamicTelesaleReportMessage({
                     }
                     msg += `${escapeHtml(f.label)}: <b>${valFormatted}${suffix}</b>\n`;
                 }
+                const sChiTieu = sVals['tong_chi_tieu'];
+                const sMess = sVals['tong_mess'];
+                const sSo = sVals['tong_so'];
+                if (sChiTieu != null && (sMess != null || sSo != null)) {
+                    msg += `Giá mess: <b>${formatUnitCost(sChiTieu, sMess)}</b> | Giá số: <b>${formatUnitCost(sChiTieu, sSo)}</b>\n`;
+                }
             });
 
             msg += `\n━━━━━━━━━━━━━━━━\n`;
@@ -91,6 +97,12 @@ export function buildDynamicTelesaleReportMessage({
                     msg += `• ${escapeHtml(f.label)}: <b>${valFormatted}${suffix}</b>\n`;
                 }
             }
+            const totChiTieu = dynamicResult.values?.['tong_chi_tieu'];
+            const totMess = dynamicResult.values?.['tong_mess'];
+            const totSo = dynamicResult.values?.['tong_so'];
+            if (totChiTieu != null && (totMess != null || totSo != null)) {
+                msg += `• Giá mess: <b>${formatUnitCost(totChiTieu, totMess)}</b> | Giá số: <b>${formatUnitCost(totChiTieu, totSo)}</b>\n`;
+            }
             for (const f of calcFields) {
                 const valFormatted = dynamicResult.formatted?.[f.key] ?? dynamicResult.values?.[f.key] ?? 0;
                 const badgeObj = dynamicResult.badges?.[f.key];
@@ -110,6 +122,13 @@ export function buildDynamicTelesaleReportMessage({
                     suffix = ' SĐT khách hàng';
                 }
                 msg += `${escapeHtml(f.label)}: <b>${valFormatted}${suffix}</b>\n`;
+            }
+
+            const chiTieuVal = dynamicResult.values?.['tong_chi_tieu'];
+            const messVal = dynamicResult.values?.['tong_mess'];
+            const soVal = dynamicResult.values?.['tong_so'];
+            if (chiTieuVal != null && (messVal != null || soVal != null)) {
+                msg += `Giá mess: <b>${formatUnitCost(chiTieuVal, messVal)}</b> | Giá số: <b>${formatUnitCost(chiTieuVal, soVal)}</b>\n`;
             }
 
             for (const f of calcFields) {
@@ -319,16 +338,7 @@ export function buildTelesaleReminderMessage({
         msg += `<i>(Nhân sự nghỉ ca OFF / có phép đã được tự động miễn nhắc)</i>\n\n`;
     }
 
-    let template = formTemplate;
-    if (!template && fields && Array.isArray(fields) && fields.length > 0) {
-        const inputFields = fields.filter(f => !f.is_hidden && f.category === 'INPUT').sort((a, b) => (a.order_index || 0) - (b.order_index || 0));
-        template = `Nhân sự: \n` + inputFields.map(f => `${f.label}: `).join('\n');
-    }
-    if (!template) template = TELESALE_FORM_TEMPLATE;
-
-    msg += `👇 <b>Chạm vào khung bên dưới để sao chép mẫu báo cáo:</b>\n`;
-    msg += `<code>${escapeHtml(template)}</code>\n\n`;
-    msg += `<i>(Mọi người điền đúng tên của mình và gửi trực tiếp vào nhóm nhé)</i>`;
+    msg += `👇 <i>Vui lòng bấm nút <b>📝 Điền Báo Cáo</b> (gõ /start) để nộp báo cáo trên hệ thống.</i>`;
     return msg;
 }
 
@@ -352,7 +362,7 @@ export function buildTelesalePenaltyNotice({ employeeName, telegramId, dateStr, 
  */
 export function buildTelesaleDailyTeamSummary({
     dateStr,
-    teamTotals,
+    teamTotals = {},
     memberSummaries = [],
     sheetUrl,
     dynamicFields = null,
@@ -361,13 +371,46 @@ export function buildTelesaleDailyTeamSummary({
     summaryTemplate = 'BY_EMPLOYEE',
     byService = {},
     byProject = {},
-    reportSlot = null
+    reportSlot = null,
+    monthlySummary = null,
+    isFinalDailySummary = false,
+    isPreliminary = false,
+    isCompleteSummary = false,
+    wasPostPartial = false
 }) {
     if (summaryTemplate === 'BY_SERVICE') {
+        if (isFinalDailySummary) {
+            let msg = `📊 <b>TỔNG KẾT ADS CUỐI NGÀY (NGÀY ${escapeHtml(dateStr)})</b>\n`;
+            msg += `━━━━━━━━━━━━━━━━\n`;
+
+            const totChiTieu = Number(dynamicTotals.tong_chi_tieu || 0);
+            const totMess = Number(dynamicTotals.tong_mess || 0);
+            const totSo = Number(dynamicTotals.tong_so || 0);
+
+            msg += `🎯 <b>TỔNG TOÀN ĐỘI</b>\n`;
+            msg += `• Chi tiêu: <b>${formatVnd(totChiTieu)}</b> | Mess: <b>${new Intl.NumberFormat('vi-VN').format(totMess)}</b> | Số: <b>${new Intl.NumberFormat('vi-VN').format(totSo)}</b>\n`;
+            msg += `• Giá mess: <b>${formatUnitCost(totChiTieu, totMess)}</b> | Giá số: <b>${formatUnitCost(totChiTieu, totSo)}</b>\n`;
+            return msg.trimEnd();
+        }
+
         let msg = `🤖 <b>(BOT TỔNG HỢP BÁO CÁO )</b>\n`;
-        msg += `📊 <b>TỔNG HỢP BC CỘNG DỒN TẤT CẢ DỰ ÁN</b>\n`;
+        if (isPreliminary) {
+            msg += `📊 <b>TỔNG HỢP BC CỘNG DỒN TẤT CẢ DỰ ÁN (BÁO CÁO TRƯỚC 19H)</b>\n`;
+        } else if (isCompleteSummary && wasPostPartial) {
+            msg += `📊 <b>TỔNG HỢP BC CỘNG DỒN TẤT CẢ DỰ ÁN (TỔNG KẾT ĐẦY ĐỦ)</b>\n`;
+        } else {
+            msg += `📊 <b>TỔNG HỢP BC CỘNG DỒN TẤT CẢ DỰ ÁN</b>\n`;
+        }
         if (dateStr) msg += `📅 Ngày: <b>${escapeHtml(dateStr)}</b>`;
-        if (reportSlot) msg += ` • ⏰ Giờ: <b>${escapeHtml(reportSlot)}</b>`;
+        if (reportSlot) {
+            if (isPreliminary) {
+                msg += ` • ⏰ Giờ: <b>${escapeHtml(reportSlot)} (Tạm tính)</b>`;
+            } else if (isCompleteSummary && wasPostPartial) {
+                msg += ` • ⏰ Giờ: <b>${escapeHtml(reportSlot)} (Đầy đủ)</b>`;
+            } else {
+                msg += ` • ⏰ Giờ: <b>${escapeHtml(reportSlot)}</b>`;
+            }
+        }
         msg += `\n━━━━━━━━━━━━━━━━\n`;
 
         const serviceKeys = Object.keys(byService || {});
@@ -388,10 +431,18 @@ export function buildTelesaleDailyTeamSummary({
                 msg += `• Tổng chi tiêu: <b>${formatVnd(chiTieu)}</b>\n`;
                 msg += `• Tổng Mess: <b>${new Intl.NumberFormat('vi-VN').format(mess)}</b>\n`;
                 msg += `• Tổng số: <b>${new Intl.NumberFormat('vi-VN').format(so)}</b>\n`;
+                msg += `• Giá mess: <b>${formatUnitCost(chiTieu, mess)}</b> | Giá số: <b>${formatUnitCost(chiTieu, so)}</b>\n`;
                 msg += `• Tổng DS: <b>${formatVnd(ds)}</b>\n`;
                 msg += `• Tổng DS cộng dồn: <b>${formatVnd(dsCongDon)}</b>\n`;
                 msg += `• Tổng chi tiêu cộng dồn: <b>${formatVnd(chiTieuCongDon)}</b>\n`;
-                msg += `• % Ads cộng dồn: <b>${tyLeAds}%</b>\n\n`;
+                msg += `• % Ads cộng dồn: <b>${tyLeAds}%</b>\n`;
+
+                if (monthlySummary?.byService?.[sKey]) {
+                    const ms = monthlySummary.byService[sKey];
+                    const msTyLe = ms.tyLeAds != null ? ms.tyLeAds : (ms.doanhSo > 0 ? Number(((ms.chiTieu / ms.doanhSo) * 100).toFixed(1)) : 0);
+                    msg += `• % Ads tổng tháng: <b>${msTyLe}%</b> (Chi: <b>${formatVnd(ms.chiTieu)}</b> | DS: <b>${formatVnd(ms.doanhSo)}</b>)\n`;
+                }
+                msg += `\n`;
             }
         }
 
@@ -399,7 +450,7 @@ export function buildTelesaleDailyTeamSummary({
         const totChiTieu = Number(dynamicTotals.tong_chi_tieu || 0);
         const totMess = Number(dynamicTotals.tong_mess || 0);
         const totSo = Number(dynamicTotals.tong_so || 0);
-        const totDs = Number(dynamicTotals.tong_ds || teamTotals.tong_ds || 0);
+        const totDs = Number(dynamicTotals.tong_ds || teamTotals?.tong_ds || 0);
         const totDsCongDon = Number(dynamicTotals.tong_ds_cong_don ?? totDs);
         const totChiTieuCongDon = Number(dynamicTotals.tong_chi_tieu_cong_don ?? totChiTieu);
         const totTyLeAds = totDsCongDon > 0 ? Number(((totChiTieuCongDon / totDsCongDon) * 100).toFixed(1)) : 0;
@@ -409,10 +460,17 @@ export function buildTelesaleDailyTeamSummary({
         msg += `• Tổng chi tiêu: <b>${formatVnd(totChiTieu)}</b>\n`;
         msg += `• Tổng Mess: <b>${new Intl.NumberFormat('vi-VN').format(totMess)}</b>\n`;
         msg += `• Tổng số: <b>${new Intl.NumberFormat('vi-VN').format(totSo)}</b>\n`;
+        msg += `• Giá mess: <b>${formatUnitCost(totChiTieu, totMess)}</b> | Giá số: <b>${formatUnitCost(totChiTieu, totSo)}</b>\n`;
         msg += `• Tổng DS: <b>${formatVnd(totDs)}</b>\n`;
         msg += `• Tổng DS cộng dồn: <b>${formatVnd(totDsCongDon)}</b>\n`;
         msg += `• Tổng chi tiêu cộng dồn: <b>${formatVnd(totChiTieuCongDon)}</b>\n`;
         msg += `• % Ads cộng dồn: <b>${totTyLeAds}%</b>\n`;
+
+        if (monthlySummary?.teamTotals) {
+            const mTotals = monthlySummary.teamTotals;
+            const mTyLe = mTotals.tyLeAds != null ? mTotals.tyLeAds : (mTotals.doanhSo > 0 ? Number(((mTotals.chiTieu / mTotals.doanhSo) * 100).toFixed(1)) : 0);
+            msg += `• % Ads tổng tháng: <b>${mTyLe}%</b> (Chi: <b>${formatVnd(mTotals.chiTieu)}</b> | DS: <b>${formatVnd(mTotals.doanhSo)}</b>)\n`;
+        }
 
         // Thu thập ghi chú từ các báo cáo
         const allNotes = [];
@@ -429,6 +487,12 @@ export function buildTelesaleDailyTeamSummary({
 
         if (allNotes.length > 0) {
             msg += `\n📝 <b>Ghi chú / Vấn đề cần xử lý:</b>\n${allNotes.join('\n')}\n`;
+        }
+
+        if (isPreliminary) {
+            msg += `\n⚠️ <i>(Báo cáo trước 19h. Khi các nhân sự còn lại nộp bổ sung đủ, bot sẽ tự động gửi tổng kết toàn đội)</i>\n`;
+        } else if (isCompleteSummary && wasPostPartial) {
+            msg += `\n✅ <i>(Đã nhận đủ báo cáo bổ sung của toàn bộ nhân sự - Tổng kết hoàn chỉnh)</i>\n`;
         }
 
         return msg.trimEnd();
@@ -551,6 +615,677 @@ export function buildTelesaleWarningSummaryMessage({
             msg += `• <b>${escapeHtml(w.name)}</b>: ${w.tong_toi}/${w.so_nhan} số (<b>${w.ty_le_toi}%</b>)\n`;
         }
         msg += `\n`;
+    }
+
+    return msg.trimEnd();
+}
+
+export function formatUnitCost(cost, count) {
+    if (!count || Number(count) <= 0) return '0 đ';
+    const unit = Math.round(Number(cost || 0) / Number(count));
+    return `${new Intl.NumberFormat('vi-VN').format(unit)} đ`;
+}
+
+export function getShortEmployeeName(fullName) {
+    if (!fullName) return '';
+    const clean = fullName.replace(/adsup/i, '').trim();
+    if (/việt/i.test(clean)) return 'Việt';
+    if (/đức/i.test(clean)) return 'Đức';
+    if (/ninh/i.test(clean)) return 'Ninh';
+    const parts = clean.split(/\s+/);
+    return parts[parts.length - 1];
+}
+
+/**
+ * TIN NHẮN 1: Báo cáo Ads theo Dự án (Gom tổng dịch vụ toàn team theo từng dự án).
+ */
+export function buildMonthlyTeamSummaryByProjectMessage({
+    fromDate,
+    toDate,
+    groupName = '',
+    summaryData
+}) {
+    const formatDisplayDate = (dStr) => {
+        if (!dStr) return '';
+        const parts = dStr.split('-');
+        return parts.length === 3 ? `${parts[2]}/${parts[1]}` : dStr;
+    };
+
+    const fromFormatted = formatDisplayDate(fromDate);
+    const toFormatted = formatDisplayDate(toDate);
+    const dateRange = fromFormatted === toFormatted ? fromFormatted : `${fromFormatted} – ${toFormatted}`;
+
+    const formatNumber = (num) => new Intl.NumberFormat('vi-VN').format(Math.round(num || 0));
+
+    const formatTyLeAds = (tyLe, doanhSo, chiTieu) => {
+        if (doanhSo > 0) {
+            const val = typeof tyLe === 'number' ? tyLe : (chiTieu > 0 ? (chiTieu / doanhSo) * 100 : 0);
+            const formatted = `${val.toFixed(1)}%`;
+            if (val >= 30) return `${formatted} ⚠️`;
+            if (val <= 15) return `${formatted} 🌟`;
+            return formatted;
+        }
+        return '0%';
+    };
+
+    let msg = `📊 <b>BÁO CÁO ADS THEO DỰ ÁN (${dateRange})</b>\n`;
+    if (groupName) {
+        msg += `🏢 Nhóm: <b>${escapeHtml(groupName)}</b>\n`;
+    }
+    msg += `━━━━━━━━━━━━━━━━\n\n`;
+
+    let projects = summaryData?.projects || [];
+    const teamTotals = summaryData?.teamTotals || { chiTieu: 0, mess: 0, so: 0, doanhSo: 0, tyLeAds: null };
+
+    // Fallback: nếu chưa có projects, tạo từ employees để tương thích ngược
+    if (projects.length === 0 && summaryData?.employees?.length > 0) {
+        const prjMap = new Map();
+        for (const emp of summaryData.employees) {
+            for (const p of (emp.projects || [])) {
+                const pName = p.projectName || 'Chung';
+                if (!prjMap.has(pName)) {
+                    prjMap.set(pName, {
+                        projectName: pName,
+                        chiTieu: 0,
+                        mess: 0,
+                        so: 0,
+                        doanhSo: 0,
+                        tyLeAds: 0,
+                        services: []
+                    });
+                }
+                const cur = prjMap.get(pName);
+                cur.chiTieu += p.chiTieu || 0;
+                cur.mess += p.mess || 0;
+                cur.so += p.so || 0;
+                cur.doanhSo += p.doanhSo || 0;
+                if (Array.isArray(p.services)) {
+                    cur.services.push(...p.services);
+                }
+            }
+        }
+        projects = Array.from(prjMap.values());
+    }
+
+    if (projects.length === 0 && (!summaryData?.employees || summaryData.employees.length === 0)) {
+        msg += `<i>Chưa có dữ liệu báo cáo Ads nào trong giai đoạn này.</i>`;
+        return msg;
+    }
+
+    projects.forEach((p) => {
+        const pTyLe = p.doanhSo > 0 ? (p.chiTieu / p.doanhSo) * 100 : 0;
+        msg += `🏢 <b>DỰ ÁN: ${escapeHtml(p.projectName.toUpperCase())}</b>\n`;
+
+        const svcs = p.services || [];
+        if (svcs.length > 0) {
+            svcs.forEach((s) => {
+                const sTyLe = s.doanhSo > 0 ? (s.chiTieu / s.doanhSo) * 100 : 0;
+                msg += `• <b>${escapeHtml(s.serviceName)}:</b>\n`;
+                if (s.chiTieu === 0 && s.doanhSo === 0 && s.mess === 0 && s.so === 0) {
+                    msg += `▫️ Chi: <b>0 đ</b> | DS: <b>0 đ</b> | Data: <b>0 mess</b> | <b>0 số</b>\n`;
+                } else if (s.so === 0) {
+                    msg += `▫️ Chi: <b>${formatVnd(s.chiTieu)}</b> | DS: <b>${formatVnd(s.doanhSo)}</b>\n`;
+                    msg += `▫️ Data: <b>${formatNumber(s.mess)} mess</b> | <b>0 số</b> | % Ads: <b>${formatTyLeAds(sTyLe, s.doanhSo, s.chiTieu)}</b>\n`;
+                } else {
+                    msg += `▫️ Chi: <b>${formatVnd(s.chiTieu)}</b> | DS: <b>${formatVnd(s.doanhSo)}</b>\n`;
+                    msg += `▫️ Data: <b>${formatNumber(s.mess)} mess</b> | <b>${formatNumber(s.so)} số</b> (Giá mess: <b>${formatUnitCost(s.chiTieu, s.mess)}</b> | Giá số: <b>${formatUnitCost(s.chiTieu, s.so)}</b>)\n`;
+                    msg += `▫️ % Ads: <b>${formatTyLeAds(sTyLe, s.doanhSo, s.chiTieu)}</b>\n`;
+                }
+            });
+        } else {
+            // Fallback khi không có danh sách dịch vụ chi tiết
+            msg += `▫️ Chi: <b>${formatVnd(p.chiTieu)}</b> | DS: <b>${formatVnd(p.doanhSo)}</b>\n`;
+            msg += `▫️ Data: <b>${formatNumber(p.mess)} mess</b> | <b>${formatNumber(p.so)} số</b> (Giá mess: <b>${formatUnitCost(p.chiTieu, p.mess)}</b> | Giá số: <b>${formatUnitCost(p.chiTieu, p.so)}</b>)\n`;
+            msg += `▫️ % Ads: <b>${formatTyLeAds(pTyLe, p.doanhSo, p.chiTieu)}</b>\n`;
+        }
+
+        const pUpper = p.projectName.trim().toUpperCase();
+        const pLabel = pUpper.startsWith('DỰ ÁN') ? `TỔNG ${pUpper}` : `TỔNG DỰ ÁN ${pUpper}`;
+        msg += `👉 <b>${escapeHtml(pLabel)}:</b>\n`;
+        msg += `Chi: <b>${formatVnd(p.chiTieu)}</b> | DS: <b>${formatVnd(p.doanhSo)}</b>\n`;
+        msg += `Data: <b>${formatNumber(p.mess)} mess</b> | <b>${formatNumber(p.so)} số</b> | % Ads: <b>${formatTyLeAds(pTyLe, p.doanhSo, p.chiTieu)}</b>\n\n`;
+        msg += `━━━━━━━━━━━━━━━━\n`;
+    });
+
+    msg += `🎯 <b>TỔNG CỘNG TOÀN TEAM:</b>\n`;
+    msg += `• Chi tiêu: <b>${formatVnd(teamTotals.chiTieu)}</b>\n`;
+    msg += `• Doanh số: <b>${formatVnd(teamTotals.doanhSo)}</b>\n`;
+    msg += `• Data: <b>${formatNumber(teamTotals.mess)} mess</b> | <b>${formatNumber(teamTotals.so)} số</b>\n`;
+    msg += `• Giá mess TB: <b>${formatUnitCost(teamTotals.chiTieu, teamTotals.mess)}</b> | Giá số TB: <b>${formatUnitCost(teamTotals.chiTieu, teamTotals.so)}</b>\n`;
+    msg += `• % Ads toàn team: <b>${formatTyLeAds(teamTotals.tyLeAds, teamTotals.doanhSo, teamTotals.chiTieu)}</b>`;
+
+    return msg.trimEnd();
+}
+
+/**
+ * TIN NHẮN 2: Báo cáo Ads theo Nhân sự (Bóc tách từng người).
+ */
+export function buildMonthlyTeamSummaryByEmployeeMessage({
+    fromDate,
+    toDate,
+    groupName = '',
+    summaryData
+}) {
+    const formatDisplayDate = (dStr) => {
+        if (!dStr) return '';
+        const parts = dStr.split('-');
+        return parts.length === 3 ? `${parts[2]}/${parts[1]}` : dStr;
+    };
+
+    const fromFormatted = formatDisplayDate(fromDate);
+    const toFormatted = formatDisplayDate(toDate);
+    const dateRange = fromFormatted === toFormatted ? fromFormatted : `${fromFormatted} – ${toFormatted}`;
+
+    const formatNumber = (num) => new Intl.NumberFormat('vi-VN').format(Math.round(num || 0));
+
+    const formatTyLeAds = (tyLe, doanhSo, chiTieu) => {
+        if (doanhSo > 0) {
+            const val = typeof tyLe === 'number' ? tyLe : (chiTieu > 0 ? (chiTieu / doanhSo) * 100 : 0);
+            const formatted = `${val.toFixed(1)}%`;
+            if (val >= 30) return `${formatted} ⚠️`;
+            if (val <= 15) return `${formatted} 🌟`;
+            return formatted;
+        }
+        return '0%';
+    };
+
+    let msg = `👤 <b>BÁO CÁO ADS THEO NHÂN SỰ (${dateRange})</b>\n`;
+    if (groupName) {
+        msg += `🏢 Nhóm: <b>${escapeHtml(groupName)}</b>\n`;
+    }
+    msg += `━━━━━━━━━━━━━━━━\n\n`;
+
+    const employees = summaryData?.employees || [];
+    const teamTotals = summaryData?.teamTotals || { chiTieu: 0, mess: 0, so: 0, doanhSo: 0, tyLeAds: null };
+
+    if (employees.length === 0) {
+        msg += `<i>Chưa có dữ liệu báo cáo Ads nào trong giai đoạn này.</i>`;
+        return msg;
+    }
+
+    employees.forEach((emp, idx) => {
+        const shortName = getShortEmployeeName(emp.employeeName);
+        const projects = emp.projects || [];
+        const eTotals = emp.totals || {};
+        const empTyLe = eTotals.doanhSo > 0 ? (eTotals.chiTieu / eTotals.doanhSo) * 100 : 0;
+
+        msg += `👤 <b>${idx + 1}. ${escapeHtml(emp.employeeName.toUpperCase())}</b>\n`;
+
+        for (const p of projects) {
+            let pName = p.projectName.trim();
+            if (pName.toUpperCase() === 'DỰ ÁN NGOÀI' || pName.toLowerCase() === 'dự án ngoài' || pName.toLowerCase() === 'ngoài') {
+                pName = 'ngoài';
+            }
+            const pHeader = pName.toLowerCase().startsWith('dự án') ? pName : `Dự án ${pName}`;
+            msg += `🏢 <i>${escapeHtml(pHeader)}:</i>\n`;
+            const svcs = p.services || [];
+            if (svcs.length > 0) {
+                for (const s of svcs) {
+                    const sTyLe = s.doanhSo > 0 ? (s.chiTieu / s.doanhSo) * 100 : 0;
+                    const star = (s.doanhSo > 0 && sTyLe <= 15) ? ' 🌟' : '';
+                    msg += `• ${escapeHtml(s.serviceName)}: Chi <b>${formatVnd(s.chiTieu)}</b> | DS <b>${formatVnd(s.doanhSo)}</b> | <b>${formatNumber(s.mess)} mess</b> (<b>${formatNumber(s.so)} số</b>)${star}\n`;
+                }
+            } else {
+                const pTyLe = p.doanhSo > 0 ? (p.chiTieu / p.doanhSo) * 100 : 0;
+                const star = (p.doanhSo > 0 && pTyLe <= 15) ? ' 🌟' : '';
+                msg += `• Chi <b>${formatVnd(p.chiTieu)}</b> | DS <b>${formatVnd(p.doanhSo)}</b> | <b>${formatNumber(p.mess)} mess</b> (<b>${formatNumber(p.so)} số</b>)${star}\n`;
+            }
+        }
+
+        msg += `👉 <b>Tổng ${escapeHtml(shortName)}:</b> Chi <b>${formatVnd(eTotals.chiTieu)}</b> | DS <b>${formatVnd(eTotals.doanhSo)}</b> | <b>${formatNumber(eTotals.mess)} mess</b> (<b>${formatNumber(eTotals.so)} số</b>)\n`;
+        msg += `💵 Giá mess: <b>${formatUnitCost(eTotals.chiTieu, eTotals.mess)}</b> | Giá số: <b>${formatUnitCost(eTotals.chiTieu, eTotals.so)}</b> | % Ads: <b>${formatTyLeAds(empTyLe, eTotals.doanhSo, eTotals.chiTieu)}</b>\n\n`;
+    });
+
+    msg += `━━━━━━━━━━━━━━━━\n`;
+    msg += `🎯 <b>TỔNG TOÀN TEAM:</b>\n`;
+    msg += `• Chi tiêu: <b>${formatVnd(teamTotals.chiTieu)}</b> | Doanh số: <b>${formatVnd(teamTotals.doanhSo)}</b>\n`;
+    msg += `• Data: <b>${formatNumber(teamTotals.mess)} mess</b> | <b>${formatNumber(teamTotals.so)} số</b>\n`;
+    msg += `• Giá mess TB: <b>${formatUnitCost(teamTotals.chiTieu, teamTotals.mess)}</b> | Giá số TB: <b>${formatUnitCost(teamTotals.chiTieu, teamTotals.so)}</b>\n`;
+    msg += `• % Ads toàn team: <b>${formatTyLeAds(teamTotals.tyLeAds, teamTotals.doanhSo, teamTotals.chiTieu)}</b>`;
+
+    return msg.trimEnd();
+}
+
+/**
+ * Soạn tin nhắn báo cáo telesale tổng hợp theo nhóm cho NLU (Business/Truyền thống hoặc dạng 24H).
+ */
+export function buildTelesaleGroupBusinessReport({
+    groupName = '',
+    dateStr = '',
+    reports = [],
+    totals = {},
+    members = [],
+    fields = null
+}) {
+    let msg = `📊 <b>BÁO CÁO TELESALE — ${escapeHtml(groupName)}</b>\n`;
+    if (dateStr) msg += `📅 Ngày: <b>${escapeHtml(dateStr)}</b>\n`;
+    msg += `━━━━━━━━━━━━━━━━\n`;
+    msg += `🎯 <b>TỔNG CẢ NHÓM (${reports.length} đã nộp)</b>\n`;
+
+    const formatPct = val => (Number.isInteger(val) ? val.toFixed(0) : val.toFixed(1)) + '%';
+
+    if (fields && Array.isArray(fields) && fields.length > 0) {
+        const activeFields = fields.filter(f => !f.is_hidden);
+        const inputFields = activeFields.filter(f => f.category === 'INPUT' && f.key !== 'ghi_chu');
+        const calcFields = activeFields.filter(f => f.category !== 'INPUT');
+
+        for (const f of inputFields) {
+            let sum = 0;
+            for (const r of reports) {
+                const val = r.report_values?.[f.key] ?? r[f.key] ?? 0;
+                sum += Number(val) || 0;
+            }
+            const valStr = (f.data_type === 'currency' || f.type === 'currency')
+                ? formatVnd(sum)
+                : new Intl.NumberFormat('vi-VN').format(sum);
+            const label = (f.key === 'tong_ds_hnay' && f.label.toLowerCase().includes('ds')) ? 'Doanh số' : f.label;
+            msg += `• ${escapeHtml(label)}: <b>${valStr}</b>\n`;
+        }
+        for (const f of calcFields) {
+            let lastVal = 0;
+            for (const r of reports) {
+                const val = r.report_values?.[f.key] ?? r[f.key] ?? 0;
+                if (val) lastVal = val;
+            }
+            let valStr = '';
+            if (f.data_type === 'currency' || f.type === 'currency') {
+                valStr = formatVnd(lastVal);
+            } else if (f.data_type === 'percentage' || f.type === 'percentage') {
+                valStr = `${Number(lastVal).toFixed(1)}%`;
+            } else {
+                valStr = new Intl.NumberFormat('vi-VN').format(lastVal);
+            }
+            msg += `• 🤖 ${escapeHtml(f.label)}: <b>${valStr}</b>\n`;
+        }
+    } else {
+        const soNhan = Number(totals.so_nhan || 0);
+        const tongVang = Number(totals.tong_vang || totals.so_trung_knc_vang || 0);
+        const tongLich = Number(totals.tong_lich || 0);
+        const tongToi = Number(totals.tong_toi || 0);
+        const tongBong = Number(totals.tong_bong || 0);
+        const lichMai = Number(totals.lich_ngay_mai || 0);
+        const tongDs = Number(totals.tong_ds || 0);
+
+        const lichPct = soNhan > 0 ? (tongLich / soNhan * 100) : 0;
+        const toiPct = soNhan > 0 ? (tongToi / soNhan * 100) : 0;
+
+        const lichBadge = lichPct < 25 ? '⚠️ (&lt;25%)' : '✅';
+        const toiBadge = toiPct < 15 ? '⚠️ (&lt;15%)' : (toiPct > 19 ? '🌟 (&gt;19%)' : '✅');
+
+        msg += `• Số nhận: <b>${new Intl.NumberFormat('vi-VN').format(soNhan)}</b>\n`;
+        msg += `• Trùng / KNC / Văng: <b>${new Intl.NumberFormat('vi-VN').format(tongVang)}</b>\n`;
+        msg += `• Lịch chốt: <b>${new Intl.NumberFormat('vi-VN').format(tongLich)}</b> (${formatPct(lichPct)} ${lichBadge})\n`;
+        msg += `• Khách tới: <b>${new Intl.NumberFormat('vi-VN').format(tongToi)}</b> (${formatPct(toiPct)} ${toiBadge})\n`;
+        msg += `• Khách bong: <b>${new Intl.NumberFormat('vi-VN').format(tongBong)}</b>\n`;
+        msg += `• Lịch mai: <b>${new Intl.NumberFormat('vi-VN').format(lichMai)}</b>\n`;
+        msg += `• Tổng doanh số: <b>${formatVnd(tongDs)}</b>\n`;
+    }
+
+    msg += `━━━━━━━━━━━━━━━━\n`;
+    msg += `<b>Chi tiết từng nhân sự:</b>\n`;
+
+    if (reports.length === 0) {
+        msg += `<i>Chưa có ai nộp báo cáo trong ngày này.</i>\n`;
+    } else {
+        for (const r of reports) {
+            const name = escapeHtml(r.full_name || 'Nhân sự');
+            if (fields && Array.isArray(fields) && fields.length > 0) {
+                msg += `• <b>${name}</b>:\n`;
+                const activeFields = fields.filter(f => !f.is_hidden);
+                for (const f of activeFields.filter(f => f.category === 'INPUT' && f.key !== 'ghi_chu')) {
+                    const rawVal = r.report_values?.[f.key] ?? r[f.key] ?? 0;
+                    const valStr = (f.data_type === 'currency' || f.type === 'currency') ? formatVnd(rawVal) : new Intl.NumberFormat('vi-VN').format(Number(rawVal) || 0);
+                    msg += `  - ${escapeHtml(f.label)}: <b>${valStr}</b>\n`;
+                }
+                for (const f of activeFields.filter(f => f.category !== 'INPUT')) {
+                    const rawVal = r.report_values?.[f.key] ?? r[f.key] ?? 0;
+                    let valStr = '';
+                    if (f.data_type === 'currency' || f.type === 'currency') {
+                        valStr = formatVnd(rawVal);
+                    } else if (f.data_type === 'percentage' || f.type === 'percentage') {
+                        valStr = `${Number(rawVal).toFixed(1)}%`;
+                    } else {
+                        valStr = new Intl.NumberFormat('vi-VN').format(rawVal);
+                    }
+                    msg += `  - 🤖 ${escapeHtml(f.label)}: <b>${valStr}</b>\n`;
+                }
+            } else {
+                const soNhan = Number(r.so_nhan || 0);
+                const tongLich = Number(r.tong_lich || 0);
+                const tongToi = Number(r.tong_toi_hnay || 0);
+                const rLichPct = soNhan > 0 ? (tongLich / soNhan * 100) : 0;
+                const rToiPct = soNhan > 0 ? (tongToi / soNhan * 100) : 0;
+                const rLichBadge = rLichPct < 25 ? '⚠️ (&lt;25%)' : '✅';
+                const rToiBadge = rToiPct < 15 ? '⚠️ (&lt;15%)' : (rToiPct > 19 ? '🌟 (&gt;19%)' : '✅');
+
+                msg += `• <b>${name}</b>: ${soNhan} số | Lịch chốt: <b>${tongLich}</b> (${formatPct(rLichPct)} ${rLichBadge}) | Khách tới: <b>${tongToi}</b> (${formatPct(rToiPct)} ${rToiBadge})\n`;
+            }
+        }
+    }
+
+    const reportedIds = new Set(reports.map(r => String(r.employee_id)));
+    const unreported = (members || []).filter(m => !reportedIds.has(String(m.id)));
+    if (unreported.length > 0) {
+        msg += `\n⚠️ <b>Chưa nộp báo cáo (${unreported.length}):</b> ${unreported.map(m => escapeHtml(m.full_name)).join(', ')}`;
+    }
+
+    return msg.trimEnd();
+}
+
+/**
+ * Soạn tin nhắn báo cáo nhóm ADS theo form cấu hình (BY_SERVICE).
+ */
+export function buildTelesaleGroupAdsReport({
+    groupName = '',
+    dateStr = '',
+    reports = [],
+    members = [],
+    fields = null,
+    monthlySummary = null
+}) {
+    let msg = `📊 <b>BÁO CÁO ADS — ${escapeHtml(groupName)}</b>\n`;
+    if (dateStr) msg += `📅 Ngày: <b>${escapeHtml(dateStr)}</b>\n`;
+    msg += `━━━━━━━━━━━━━━━━\n`;
+
+    const empMap = new Map();
+    for (const r of reports) {
+        const empId = String(r.employee_id || r.id);
+        if (!empMap.has(empId)) {
+            empMap.set(empId, {
+                employee_id: empId,
+                full_name: r.full_name || 'Nhân sự',
+                service_name: r.service_name || '',
+                slots: [],
+                reports: []
+            });
+        }
+        const cur = empMap.get(empId);
+        if (r.report_slot && !cur.slots.includes(r.report_slot)) {
+            cur.slots.push(r.report_slot);
+        }
+        cur.reports.push(r);
+    }
+
+    const uniqueEmps = Array.from(empMap.values());
+    msg += `🎯 <b>TỔNG CẢ NHÓM (${uniqueEmps.length} đã nộp)</b>\n`;
+
+    let totChiTieu = 0;
+    let totMess = 0;
+    let totSo = 0;
+    let totDs = 0;
+    let totChiTieuCongDon = 0;
+    let totDsCongDon = 0;
+
+    for (const r of reports) {
+        const vals = r.report_values || {};
+        totChiTieu += Number(vals.tong_chi_tieu || 0);
+        totMess += Number(vals.tong_mess || 0);
+        totSo += Number(vals.tong_so || 0);
+        totDs += Number(vals.tong_ds || 0);
+        totChiTieuCongDon += Number(vals.tong_chi_tieu_cong_don || 0);
+        totDsCongDon += Number(vals.tong_ds_cong_don || 0);
+    }
+    const totTyLeAds = totDsCongDon > 0 ? Number(((totChiTieuCongDon / totDsCongDon) * 100).toFixed(1)) : 0;
+
+    msg += `• Tổng chi tiêu: <b>${formatVnd(totChiTieu)}</b>\n`;
+    msg += `• Tổng Mess: <b>${new Intl.NumberFormat('vi-VN').format(totMess)}</b>\n`;
+    msg += `• Tổng chi tiêu cộng dồn: <b>${formatVnd(totChiTieuCongDon)}</b>\n`;
+    msg += `• % Ads cộng dồn: <b>${totTyLeAds}%</b>\n\n`;
+
+    const svcMap = new Map();
+    for (const r of reports) {
+        const sRaw = (r.service_name || 'Khác').trim();
+        const sKey = sRaw.toLowerCase();
+        if (!svcMap.has(sKey)) {
+            svcMap.set(sKey, { serviceName: sRaw, chiTieu: 0, mess: 0, so: 0, ds: 0 });
+        }
+        const cur = svcMap.get(sKey);
+        const vals = r.report_values || {};
+        cur.chiTieu += Number(vals.tong_chi_tieu || 0);
+        cur.mess += Number(vals.tong_mess || 0);
+        cur.so += Number(vals.tong_so || 0);
+        cur.ds += Number(vals.tong_ds || 0);
+    }
+
+    if (svcMap.size > 0) {
+        msg += `<b>THEO DỊCH VỤ:</b>\n`;
+        for (const s of svcMap.values()) {
+            msg += `• <b>${escapeHtml(s.serviceName)}</b> — Tổng chi tiêu: <b>${formatVnd(s.chiTieu)}</b> | Tổng Mess: <b>${new Intl.NumberFormat('vi-VN').format(s.mess)}</b>\n`;
+        }
+        msg += `\n`;
+    }
+
+    msg += `━━━━━━━━━━━━━━━━\n`;
+    msg += `<b>Chi tiết từng nhân sự:</b>\n`;
+
+    uniqueEmps.forEach((emp, idx) => {
+        let eChiTieu = 0;
+        let eMess = 0;
+        let eSo = 0;
+        let eDs = 0;
+        let eChiTieuCongDon = 0;
+        let lastNote = '';
+
+        for (const r of emp.reports) {
+            const vals = r.report_values || {};
+            eChiTieu += Number(vals.tong_chi_tieu || 0);
+            eMess += Number(vals.tong_mess || 0);
+            eSo += Number(vals.tong_so || 0);
+            eDs += Number(vals.tong_ds || 0);
+            if (vals.ghi_chu) lastNote = vals.ghi_chu;
+        }
+
+        const lastR = emp.reports[emp.reports.length - 1];
+        const lastVals = lastR?.report_values || {};
+        eChiTieuCongDon = Number(lastVals.tong_chi_tieu_cong_don || eChiTieu);
+
+        const slotCountStr = `${emp.slots.length} mốc${emp.slots.length > 0 ? ': ' + emp.slots.join(', ') : ''}`;
+        msg += `\n${idx + 1}. <b>${escapeHtml(emp.full_name)}</b> — ${escapeHtml(emp.service_name)} (${slotCountStr})\n`;
+        msg += `• Tổng chi tiêu: <b>${formatVnd(eChiTieu)}</b>\n`;
+        msg += `• Tổng chi tiêu cộng dồn: <b>${formatVnd(eChiTieuCongDon)}</b>\n`;
+        if (lastNote) {
+            msg += `• Ghi chú: <i>${escapeHtml(lastNote)}</i>\n`;
+        }
+    });
+
+    const reportedIds = new Set(reports.map(r => String(r.employee_id)));
+    const unreported = (members || []).filter(m => !reportedIds.has(String(m.id)));
+    if (unreported.length > 0) {
+        msg += `\n⚠️ <b>Chưa nộp báo cáo (${unreported.length}):</b> ${unreported.map(m => escapeHtml(m.full_name)).join(', ')}`;
+    }
+
+    return msg.trimEnd();
+}
+
+function formatCompactMoney(val) {
+    const n = Math.round(Number(val) || 0);
+    if (n >= 1_000_000) {
+        const tr = (n / 1_000_000).toFixed(1).replace(/\.0$/, '');
+        return `${tr}tr`;
+    }
+    if (n >= 1_000) {
+        return `${Math.round(n / 1_000)}k`;
+    }
+    return String(n);
+}
+
+function shortTableName(name, maxLen = 10) {
+    const clean = String(name || 'N/A').trim();
+    if (clean.length <= maxLen) return clean;
+    const parts = clean.split(/\s+/);
+    if (parts.length >= 2) {
+        const lastTwo = `${parts[parts.length - 2]} ${parts[parts.length - 1]}`;
+        if (lastTwo.length <= maxLen) return lastTwo;
+        const abbr = `${parts[parts.length - 2].charAt(0)}. ${parts[parts.length - 1]}`;
+        if (abbr.length <= maxLen) return abbr;
+    }
+    return clean.slice(0, maxLen - 1) + '…';
+}
+
+function padRight(str, len) {
+    const s = String(str ?? '');
+    return s.length >= len ? s.slice(0, len) : s + ' '.repeat(len - s.length);
+}
+
+function padLeft(str, len) {
+    const s = String(str ?? '');
+    return s.length >= len ? s.slice(0, len) : ' '.repeat(len - s.length) + s;
+}
+
+function buildAsciiTeamTable(rows, totalRowLabel, totalObj, totalRate) {
+    const wName = 10;
+    const wNhan = 4;
+    const wToi = 4;
+    const wPct = 5;
+    const wDs = 8;
+
+    const top = `${padRight('Tên', wName)}│${padLeft('Nhận', wNhan)}│${padLeft('Tới', wToi)}│${padLeft('Tỉ lệ', wPct)}│${padLeft('DS', wDs)}`;
+    const sep = `${'─'.repeat(wName)}┼${'─'.repeat(wNhan)}┼${'─'.repeat(wToi)}┼${'─'.repeat(wPct)}┼${'─'.repeat(wDs)}`;
+
+    const lines = [top, sep];
+    for (const r of rows) {
+        const nameCol = padRight(shortTableName(r.name, wName), wName);
+        const nhanCol = padLeft(String(r.soNhan), wNhan);
+        const toiCol = padLeft(String(r.tongToi), wToi);
+        const pctCol = padLeft(`${r.tyLeToi}%`, wPct);
+        const dsCol = padLeft(formatCompactMoney(r.tongDs), wDs);
+        lines.push(`${nameCol}│${nhanCol}│${toiCol}│${pctCol}│${dsCol}`);
+    }
+    lines.push(sep);
+    lines.push(
+        `${padRight(totalRowLabel, wName)}│${padLeft(String(totalObj.soNhan), wNhan)}│${padLeft(String(totalObj.tongToi), wToi)}│${padLeft(`${totalRate}%`, wPct)}│${padLeft(formatCompactMoney(totalObj.tongDs), wDs)}`
+    );
+    return `<pre>${escapeHtml(lines.join('\n'))}</pre>`;
+}
+
+export function prepareConsolidatedTeamData({ todayReports = [], monthlyReports = [] }) {
+    const pct = (toi, nhan) => (nhan > 0 ? Number(((toi / nhan) * 100).toFixed(1)) : 0);
+
+    const todayRows = (todayReports || []).map(r => {
+        const v = r.report_values || {};
+        const soNhan = Number(v.so_nhan ?? r.so_nhan ?? 0);
+        const toiMoi = Number(v.toi_moi ?? 0);
+        const toiCu = Number(v.toi_cu ?? 0);
+        const tongToi = Number(v.tong_toi_hnay ?? r.tong_toi_hnay ?? 0) || (toiMoi + toiCu);
+        const dsMoi = Number(v.ds_moi ?? 0);
+        const dsCu = Number(v.ds_cu ?? 0);
+        const tongDs = Number(v.tong_ds_hnay ?? r.tong_ds_hnay ?? 0) || (dsMoi + dsCu);
+        const lichHen = Number(v.lich_hen_hom_nay ?? r.tong_lich ?? 0);
+        const lichMai = Number(v.lich_ngay_mai ?? r.lich_ngay_mai ?? 0);
+        const tongBong = Number(v.tong_bong_hnay ?? r.tong_bong_hnay ?? 0);
+        const chatLuong = String(v.danh_gia_chat_luong_so || '').trim();
+        return {
+            name: r.full_name || r.employee_name || 'N/A',
+            soNhan,
+            toiMoi,
+            toiCu,
+            tongToi,
+            lichHen,
+            lichMai,
+            tongBong,
+            dsMoi,
+            dsCu,
+            tongDs,
+            tyLeToi: pct(tongToi, soNhan),
+            chatLuong
+        };
+    });
+
+    const todayTotals = todayRows.reduce((acc, r) => ({
+        soNhan: acc.soNhan + r.soNhan,
+        toiMoi: acc.toiMoi + r.toiMoi,
+        toiCu: acc.toiCu + r.toiCu,
+        tongToi: acc.tongToi + r.tongToi,
+        lichHen: acc.lichHen + r.lichHen,
+        lichMai: acc.lichMai + r.lichMai,
+        tongBong: acc.tongBong + r.tongBong,
+        dsMoi: acc.dsMoi + r.dsMoi,
+        dsCu: acc.dsCu + r.dsCu,
+        tongDs: acc.tongDs + r.tongDs
+    }), { soNhan: 0, toiMoi: 0, toiCu: 0, tongToi: 0, lichHen: 0, lichMai: 0, tongBong: 0, dsMoi: 0, dsCu: 0, tongDs: 0 });
+    const todayTeamRate = pct(todayTotals.tongToi, todayTotals.soNhan);
+
+    const monthRows = (monthlyReports || []).map(r => {
+        const soNhan = Number(r.so_nhan || 0);
+        const toiMoi = Number(r.toi_moi || 0);
+        const toiCu = Number(r.toi_cu || 0);
+        const tongToi = Number(r.tong_toi || 0) || (toiMoi + toiCu);
+        const lichHen = Number(r.lich_hen || 0);
+        const lichMai = Number(r.lich_ngay_mai || 0);
+        const tongBong = Number(r.tong_bong || 0);
+        const dsMoi = Number(r.ds_moi || 0);
+        const dsCu = Number(r.ds_cu || 0);
+        const tongDs = Number(r.tong_ds || 0) || (dsMoi + dsCu);
+        return {
+            name: r.full_name || 'N/A',
+            soNhan,
+            toiMoi,
+            toiCu,
+            tongToi,
+            lichHen,
+            lichMai,
+            tongBong,
+            dsMoi,
+            dsCu,
+            tongDs,
+            tyLeToi: pct(tongToi, soNhan)
+        };
+    });
+
+    const monthTotals = monthRows.reduce((acc, r) => ({
+        soNhan: acc.soNhan + r.soNhan,
+        toiMoi: acc.toiMoi + r.toiMoi,
+        toiCu: acc.toiCu + r.toiCu,
+        tongToi: acc.tongToi + r.tongToi,
+        lichHen: acc.lichHen + r.lichHen,
+        lichMai: acc.lichMai + r.lichMai,
+        tongBong: acc.tongBong + r.tongBong,
+        dsMoi: acc.dsMoi + r.dsMoi,
+        dsCu: acc.dsCu + r.dsCu,
+        tongDs: acc.tongDs + r.tongDs
+    }), { soNhan: 0, toiMoi: 0, toiCu: 0, tongToi: 0, lichHen: 0, lichMai: 0, tongBong: 0, dsMoi: 0, dsCu: 0, tongDs: 0 });
+    const monthTeamRate = pct(monthTotals.tongToi, monthTotals.soNhan);
+
+    return { todayRows, todayTotals, todayTeamRate, monthRows, monthTotals, monthTeamRate };
+}
+
+/**
+ * Báo cáo tổng hợp DUY NHẤT 1 tin nhắn dạng biểu bảng trực quan cho toàn team Telesale (00. BC TELESALE):
+ * - Bảng 1: Báo cáo hôm nay theo từng cá nhân + dòng TỔNG (cộng đúng toàn bộ cá nhân)
+ * - Bảng 2: Báo cáo cộng dồn cả tháng theo từng cá nhân + dòng TỔNG THÁNG
+ * - Không kèm cảnh báo / khen thưởng.
+ */
+export function buildConsolidatedTelesaleTeamSummary({
+    dateStr,
+    monthLabel = '',
+    todayReports = [],
+    monthlyReports = [],
+    sheetUrl = ''
+}) {
+    const {
+        todayRows,
+        todayTotals,
+        todayTeamRate,
+        monthRows,
+        monthTotals,
+        monthTeamRate
+    } = prepareConsolidatedTeamData({ todayReports, monthlyReports });
+
+    let msg = `📊 <b>BC TELESALE — ${escapeHtml(dateStr)}</b>\n\n`;
+
+    msg += `<b>1. HÔM NAY (${todayRows.length})</b>\n`;
+    msg += buildAsciiTeamTable(todayRows, 'TỔNG NGÀY', todayTotals, todayTeamRate) + '\n';
+
+    const qualityNotes = todayRows.filter(r => r.chatLuong);
+    if (qualityNotes.length > 0) {
+        msg += `💬 <b>CL số:</b> ${qualityNotes.map(r => `${escapeHtml(shortTableName(r.name, 12))}: <i>${escapeHtml(r.chatLuong)}</i>`).join(' · ')}\n`;
+    }
+
+    msg += `\n<b>2. LŨY KẾ ${monthLabel ? escapeHtml(monthLabel) : 'THÁNG'}</b>\n`;
+    msg += buildAsciiTeamTable(monthRows, 'TỔNG THÁNG', monthTotals, monthTeamRate);
+
+    if (sheetUrl) {
+        msg += `\n\n📄 <a href="${escapeHtml(sheetUrl)}">Google Sheet</a>`;
     }
 
     return msg.trimEnd();

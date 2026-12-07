@@ -1,4 +1,5 @@
 import { DEFAULT_TELESALE_FIELDS, DEFAULT_SCHEDULE_SETTINGS, DEFAULT_FEATURES } from '../../domain/safe-formula-engine.js';
+import { normalizeServiceName } from '../../domain/telesale-rules.js';
 
 export function createTelesaleRepository({ pool }) {
     /**
@@ -62,6 +63,8 @@ export function createTelesaleRepository({ pool }) {
             RETURNING *;
         `;
 
+        const cleanServiceName = normalizeServiceName(serviceName);
+
         const values = [
             String(telegramGroupId),
             employeeId,
@@ -70,7 +73,7 @@ export function createTelesaleRepository({ pool }) {
             reportDate,
             reportSlot || 'DAILY',
             projectName || '',
-            serviceName || '',
+            cleanServiceName || '',
             soNhan || 0,
             soTrungKncVang || 0,
             lichPvMoi || 0,
@@ -174,6 +177,30 @@ export function createTelesaleRepository({ pool }) {
     }
 
     /**
+     * Xóa các báo cáo thuộc slot này mà không nằm trong danh sách (projectName, serviceName) mới nộp.
+     */
+    async function deleteDailyReportsNotInItems({ telegramGroupId, employeeId, reportDate, reportSlot, items = [] }) {
+        if (!items || items.length === 0) return 0;
+        const projectNames = items.map(i => (i.projectName || '').trim());
+        const serviceNames = items.map(i => (i.serviceName || '').trim());
+        const res = await pool.query(
+            `DELETE FROM telesale_daily_reports
+             WHERE telegram_group_id = $1
+               AND employee_id = $2
+               AND report_date = $3
+               AND report_slot = $4
+               AND NOT EXISTS (
+                   SELECT 1 FROM unnest($5::text[], $6::text[]) AS k(prj, svc)
+                   WHERE COALESCE(telesale_daily_reports.project_name, '') = k.prj
+                     AND COALESCE(telesale_daily_reports.service_name, '') = k.svc
+               )`,
+            [String(telegramGroupId), employeeId, reportDate, reportSlot, projectNames, serviceNames]
+        );
+        return res.rowCount;
+    }
+
+
+    /**
      * Tính tổng doanh số của các ngày trước trong tháng (không tính ngày reportDate).
      */
     async function getMonthlyPreviousRevenue(telegramGroupId, employeeId, reportDate) {
@@ -197,13 +224,389 @@ export function createTelesaleRepository({ pool }) {
     }
 
     /**
+     * Tính tổng lũy kế các ngày trước trong tháng (không gồm ngày reportDate).
+     * Lấy bản ghi mới nhất của từng dịch vụ trong mỗi ngày trước đó để tránh cộng trùng slot.
+     */
+    async function getMonthlyCumulativeValues({ telegramGroupId, employeeId, employeeName = '', reportDate, projectName = '', serviceName = '', reportSlot = null }) {
+        const d = new Date(reportDate);
+        const year = d.getFullYear();
+        const month = String(d.getMonth() + 1).padStart(2, '0');
+        const startOfMonth = `${year}-${month}-01`;
+        const queryParams = [
+            String(telegramGroupId),
+            employeeId || null,
+            startOfMonth,
+            reportDate,
+            projectName || '',
+            serviceName || '',
+            (employeeName || '').trim()
+        ];
+
+        // Mặc định hoặc mốc 09h: Chỉ lấy mốc 09h của các ngày trước (và các dòng nộp dồn 1/10-19/10),
+        // loại bỏ các mốc nội bộ trong ngày (12h, 18h).
+        // Đối với nhóm báo cáo 1 lần/ngày (slot DAILY/khác), vẫn lấy bình thường.
+        const isNotAdsCumulative = reportSlot && !['09h', '9h'].includes(String(reportSlot).trim().toLowerCase());
+        const cumulativeSlotFilter = isNotAdsCumulative
+            ? ''
+            : `
+                  AND (
+                      report_slot = '09h'
+                      OR (
+                          report_slot IN ('12h', '18h', '20h')
+                          AND COALESCE(report_values->>'noi_dung', '') ILIKE $${queryParams.push('%1/10%19/10%')}
+                      )
+                      OR (
+                          report_slot NOT IN ('09h', '12h', '18h', '20h')
+                      )
+                  )`;
+
+        const queryStr = `
+            WITH ranked_reports AS (
+                SELECT 
+                    report_date,
+                    project_name,
+                    service_name,
+                    report_values,
+                    tong_ds_hnay,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY report_date, project_name, service_name 
+                        ORDER BY submitted_at DESC, id DESC
+                    ) as rn
+                FROM telesale_daily_reports
+                WHERE telegram_group_id = $1
+                  AND (
+                      ($2::uuid IS NOT NULL AND employee_id = $2)
+                      OR (
+                          $2::uuid IS NOT NULL AND LOWER(TRIM(employee_name)) = (
+                              SELECT LOWER(TRIM(full_name)) FROM employees WHERE id = $2 LIMIT 1
+                          )
+                      )
+                      OR ($7 <> '' AND LOWER(TRIM(employee_name)) = LOWER(TRIM($7)))
+                  )
+                  AND report_date >= $3
+                  AND report_date < $4
+                  AND ($5 = '' OR LOWER(TRIM(project_name)) = LOWER(TRIM($5)))
+                  AND ($6 = '' OR LOWER(TRIM(service_name)) = LOWER(TRIM($6)))
+                  ${cumulativeSlotFilter}
+            )
+            SELECT report_values, tong_ds_hnay
+            FROM ranked_reports
+            WHERE rn = 1
+        `;
+
+        const result = await pool.query(queryStr, queryParams);
+
+        const cumulative = {
+            tong_chi_tieu: 0,
+            tong_ds: 0,
+            tong_mess: 0,
+            tong_so: 0
+        };
+
+        for (const row of result.rows) {
+            const vals = row.report_values || {};
+            cumulative.tong_chi_tieu += Number(vals.tong_chi_tieu || 0);
+            cumulative.tong_ds += Number(vals.tong_ds || row.tong_ds_hnay || 0);
+            cumulative.tong_mess += Number(vals.tong_mess || 0);
+            cumulative.tong_so += Number(vals.tong_so || 0);
+        }
+
+        cumulative.tong_chi_tieu_cong_don = cumulative.tong_chi_tieu;
+        cumulative.tong_ds_cong_don = cumulative.tong_ds;
+        cumulative.tong_ds_thang = cumulative.tong_ds;
+
+        return cumulative;
+    }
+
+    /**
+     * Lấy báo cáo tổng hợp từ đầu tháng đến ngày hiện tại theo từng nhân viên và từng dự án của họ.
+     * Mỗi ngày chỉ lấy bản ghi mới nhất của từng (employee, project, service) để tránh cộng trùng số liệu các mốc giờ.
+     */
+    async function getMonthlyTeamSummaryByProject({ telegramGroupId, fromDate, toDate, reportSlot = null }) {
+        const queryParams = [String(telegramGroupId), fromDate, toDate];
+        // Báo cáo cộng dồn lấy mốc 09h. Riêng các dòng được nhập nhầm mốc
+        // nhưng có nội dung xác nhận là tổng lũy kế 1/10-19/10 cũng được lấy;
+        // các báo cáo 12h/18h thông thường vẫn bị loại bỏ.
+        const effectiveReportSlot = String(reportSlot || '09h').trim();
+        const reportSlotFilter = ` AND (
+            report_slot = $${queryParams.push(effectiveReportSlot)}
+            OR (
+                report_slot IN ('12h', '18h', '20h')
+                AND COALESCE(report_values->>'noi_dung', '') ILIKE $${queryParams.push('%1/10%19/10%')}
+            )
+        )`;
+        const query = `
+            WITH ranked_reports AS (
+                SELECT 
+                    employee_id,
+                    COALESCE(NULLIF(TRIM(employee_name), ''), 'Chưa rõ') as employee_name,
+                    telegram_user_id,
+                    COALESCE(NULLIF(TRIM(project_name), ''), 'Chung') as project_name,
+                    service_name,
+                    report_date,
+                    report_slot,
+                    report_values,
+                    tong_ds_hnay,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY COALESCE(employee_id::text, COALESCE(NULLIF(TRIM(employee_name), ''), 'Chưa rõ')), report_date, report_slot, COALESCE(NULLIF(TRIM(project_name), ''), 'Chung'), service_name
+                        ORDER BY submitted_at DESC, id DESC
+                    ) as rn
+                FROM telesale_daily_reports
+                WHERE telegram_group_id = $1
+                  AND report_date >= $2
+                  AND report_date <= $3
+                  ${reportSlotFilter}
+                  AND COALESCE(employee_name, '') NOT IN ('Boss', 'Longg', 'test', 'Boss Hỗ Trợ')
+            )
+            SELECT 
+                employee_name,
+                project_name,
+                service_name,
+                report_date,
+                report_slot,
+                report_values,
+                tong_ds_hnay
+            FROM ranked_reports
+            WHERE rn = 1
+            ORDER BY employee_name ASC, project_name ASC, service_name ASC, report_date ASC
+        `;
+
+        const res = await pool.query(query, queryParams);
+
+        const byProjectMap = new Map();
+        const employeesMap = new Map();
+        const serviceTotalsMap = new Map();
+        const teamTotals = {
+            chiTieu: 0,
+            mess: 0,
+            so: 0,
+            doanhSo: 0,
+            tyLeAds: 0
+        };
+
+        const normalizeSvc = (raw) => {
+            const s = (raw || '').trim();
+            if (!s) return '';
+            const low = s.normalize('NFC').toLowerCase();
+            if (low === 'hàm' || low === 'hàm ' || low === 'ham' || low === 'thon gọn hàm') return 'Hàm';
+            if (low === 'căng da') return 'Căng da';
+            if (low === 'căng chỉ') return 'Căng chỉ';
+            if (low === 'đính cơ') return 'Đính cơ';
+            if (low === 'thắt cơ') return 'Thắt cơ';
+            if (low === 'cắt sẹo') return 'Cắt sẹo';
+            if (low === 'giảm béo') return 'Giảm béo';
+            if (low === 'cổng') return 'Cổng';
+            if (low === 'hera' || low === 'hẻa') return 'Hera';
+            if (low === 'txc' || low === 'texa' || low === 'texas') return 'Texa (TXC)';
+            if (low === 'log' || low === 'logistic' || low === 'logistics') return 'Logistic';
+            return s;
+        };
+
+        const normalizePrj = (raw) => {
+            const s = (raw || '').trim();
+            if (!s) return 'Chung';
+            const low = s.toLowerCase();
+            if (low === 'us') return 'US';
+            if (low.includes('ngoài') || low.includes('ngoai')) return 'DỰ ÁN NGOÀI';
+            return s;
+        };
+
+        for (const row of res.rows) {
+            const empName = row.employee_name.trim();
+            const projName = normalizePrj(row.project_name);
+            const svcName = normalizeSvc(row.service_name);
+
+            const vals = row.report_values || {};
+            const chiTieu = Number(vals.tong_chi_tieu || vals.chi_tieu || 0);
+            const mess = Number(vals.tong_mess || vals.mess || vals.so_mess || 0);
+            const so = Number(vals.tong_so || vals.so || vals.so_dien_thoai || 0);
+            const doanhSo = Number(vals.tong_ds || vals.doanh_so || row.tong_ds_hnay || 0);
+
+            // 1. Gom nhóm theo Dự án (cho Tin nhắn 1)
+            const pKey = projName.toUpperCase();
+            if (!byProjectMap.has(pKey)) {
+                byProjectMap.set(pKey, {
+                    projectName: projName,
+                    chiTieu: 0,
+                    mess: 0,
+                    so: 0,
+                    doanhSo: 0,
+                    tyLeAds: 0,
+                    servicesMap: new Map()
+                });
+            }
+            const pObj = byProjectMap.get(pKey);
+            pObj.chiTieu += chiTieu;
+            pObj.mess += mess;
+            pObj.so += so;
+            pObj.doanhSo += doanhSo;
+
+            if (svcName) {
+                const sKey = svcName.toLowerCase();
+                if (!pObj.servicesMap.has(sKey)) {
+                    pObj.servicesMap.set(sKey, {
+                        serviceName: svcName,
+                        chiTieu: 0,
+                        mess: 0,
+                        so: 0,
+                        doanhSo: 0,
+                        tyLeAds: 0
+                    });
+                }
+                const sObj = pObj.servicesMap.get(sKey);
+                sObj.chiTieu += chiTieu;
+                sObj.mess += mess;
+                sObj.so += so;
+                sObj.doanhSo += doanhSo;
+            }
+
+            // 2. Gom nhóm theo Nhân sự (cho Tin nhắn 2)
+            if (!employeesMap.has(empName)) {
+                employeesMap.set(empName, {
+                    employeeName: empName,
+                    projectsMap: new Map(),
+                    totals: { chiTieu: 0, mess: 0, so: 0, doanhSo: 0, tyLeAds: 0 }
+                });
+            }
+            const emp = employeesMap.get(empName);
+            emp.totals.chiTieu += chiTieu;
+            emp.totals.mess += mess;
+            emp.totals.so += so;
+            emp.totals.doanhSo += doanhSo;
+
+            if (!emp.projectsMap.has(pKey)) {
+                emp.projectsMap.set(pKey, {
+                    projectName: projName,
+                    chiTieu: 0,
+                    mess: 0,
+                    so: 0,
+                    doanhSo: 0,
+                    tyLeAds: 0,
+                    servicesMap: new Map()
+                });
+            }
+            const empPrj = emp.projectsMap.get(pKey);
+            empPrj.chiTieu += chiTieu;
+            empPrj.mess += mess;
+            empPrj.so += so;
+            empPrj.doanhSo += doanhSo;
+
+            if (svcName) {
+                const sKey = svcName.toLowerCase();
+                if (!empPrj.servicesMap.has(sKey)) {
+                    empPrj.servicesMap.set(sKey, {
+                        serviceName: svcName,
+                        chiTieu: 0,
+                        mess: 0,
+                        so: 0,
+                        doanhSo: 0,
+                        tyLeAds: 0
+                    });
+                }
+                const empSvc = empPrj.servicesMap.get(sKey);
+                empSvc.chiTieu += chiTieu;
+                empSvc.mess += mess;
+                empSvc.so += so;
+                empSvc.doanhSo += doanhSo;
+            }
+
+            // 3. Gom nhóm toàn đội
+            teamTotals.chiTieu += chiTieu;
+            teamTotals.mess += mess;
+            teamTotals.so += so;
+            teamTotals.doanhSo += doanhSo;
+
+            if (svcName) {
+                const svcKey = svcName.normalize('NFC').toLocaleLowerCase('vi-VN');
+                if (!serviceTotalsMap.has(svcKey)) {
+                    serviceTotalsMap.set(svcKey, {
+                        serviceName: svcName,
+                        chiTieu: 0,
+                        mess: 0,
+                        so: 0,
+                        doanhSo: 0,
+                        tyLeAds: 0
+                    });
+                }
+                const sTot = serviceTotalsMap.get(svcKey);
+                sTot.chiTieu += chiTieu;
+                sTot.mess += mess;
+                sTot.so += so;
+                sTot.doanhSo += doanhSo;
+            }
+        }
+
+        // Hoàn thiện danh sách Projects
+        const projects = [];
+        for (const [_, p] of byProjectMap) {
+            p.tyLeAds = p.doanhSo > 0 ? Number(((p.chiTieu / p.doanhSo) * 100).toFixed(1)) : null;
+            const svcsList = Array.from(p.servicesMap.values());
+            for (const s of svcsList) {
+                s.tyLeAds = s.doanhSo > 0 ? Number(((s.chiTieu / s.doanhSo) * 100).toFixed(1)) : null;
+            }
+            svcsList.sort((a, b) => b.chiTieu - a.chiTieu);
+            p.services = svcsList;
+            delete p.servicesMap;
+            projects.push(p);
+        }
+        projects.sort((a, b) => b.chiTieu - a.chiTieu);
+
+        // Hoàn thiện danh sách Employees
+        const employees = [];
+        for (const [_, emp] of employeesMap) {
+            const projectList = [];
+            for (const [_, proj] of emp.projectsMap) {
+                proj.tyLeAds = proj.doanhSo > 0 ? Number(((proj.chiTieu / proj.doanhSo) * 100).toFixed(1)) : null;
+                const svcsList = Array.from(proj.servicesMap.values());
+                for (const s of svcsList) {
+                    s.tyLeAds = s.doanhSo > 0 ? Number(((s.chiTieu / s.doanhSo) * 100).toFixed(1)) : null;
+                }
+                svcsList.sort((a, b) => b.chiTieu - a.chiTieu);
+                proj.services = svcsList;
+                delete proj.servicesMap;
+                projectList.push(proj);
+            }
+            projectList.sort((a, b) => b.chiTieu - a.chiTieu);
+
+            emp.totals.tyLeAds = emp.totals.doanhSo > 0 ? Number(((emp.totals.chiTieu / emp.totals.doanhSo) * 100).toFixed(1)) : null;
+
+            employees.push({
+                employeeName: emp.employeeName,
+                projects: projectList,
+                totals: emp.totals
+            });
+        }
+        employees.sort((a, b) => b.totals.chiTieu - a.totals.chiTieu);
+
+        const byService = {};
+        for (const [_, sTot] of serviceTotalsMap) {
+            sTot.tyLeAds = sTot.doanhSo > 0 ? Number(((sTot.chiTieu / sTot.doanhSo) * 100).toFixed(1)) : 0;
+            const { serviceName, ...serviceTotals } = sTot;
+            byService[serviceName] = serviceTotals;
+        }
+
+        teamTotals.tyLeAds = teamTotals.doanhSo > 0 ? Number(((teamTotals.chiTieu / teamTotals.doanhSo) * 100).toFixed(1)) : null;
+
+        return {
+            projects,
+            employees,
+            teamTotals,
+            byService,
+            count: res.rows.length
+        };
+    }
+
+    /**
      * Tìm nhân viên qua telegram_id.
      */
     async function findEmployeeByTelegramId(telegramId) {
         const result = await pool.query(
-            `SELECT id, telegram_id, full_name, role, is_active, pending_telegram_id FROM employees
-             WHERE telegram_id = $1 OR pending_telegram_id = $1
-             ORDER BY (telegram_id = $1) DESC, (is_active = TRUE) DESC
+            `SELECT e.id, e.telegram_id, e.full_name, e.role, e.is_active, e.pending_telegram_id,
+                    COALESCE(egm.telegram_group_id, e.telegram_group_id) AS telegram_group_id
+             FROM employees e
+             LEFT JOIN employee_group_memberships egm ON egm.employee_id = e.id AND egm.status = 'ACTIVE'
+             WHERE e.telegram_id = $1 OR e.pending_telegram_id = $1
+             ORDER BY (e.telegram_id = $1) DESC, (e.is_active = TRUE) DESC
              LIMIT 1`,
             [String(telegramId)]
         );
@@ -331,7 +734,7 @@ export function createTelesaleRepository({ pool }) {
                     try {
                         await pool.query('UPDATE employees SET is_active = TRUE WHERE id = $1', [emp.id]);
                         emp.is_active = true;
-                    } catch (_) {}
+                    } catch (_) { }
                 }
                 // Đảm bảo membership trong nhóm Telesale
                 if (telegramGroupId && emp.id) {
@@ -342,7 +745,7 @@ export function createTelesaleRepository({ pool }) {
                              ON CONFLICT (employee_id, telegram_group_id) DO NOTHING`,
                             [emp.id, String(telegramGroupId)]
                         );
-                    } catch (_) {}
+                    } catch (_) { }
                 }
                 return emp;
             }
@@ -356,7 +759,7 @@ export function createTelesaleRepository({ pool }) {
                     try {
                         await pool.query('UPDATE employees SET is_active = TRUE WHERE id = $1', [emp.id]);
                         emp.is_active = true;
-                    } catch (_) {}
+                    } catch (_) { }
                 }
                 if (telegramGroupId && emp.id) {
                     try {
@@ -366,7 +769,7 @@ export function createTelesaleRepository({ pool }) {
                              ON CONFLICT (employee_id, telegram_group_id) DO NOTHING`,
                             [emp.id, String(telegramGroupId)]
                         );
-                    } catch (_) {}
+                    } catch (_) { }
                 }
                 return emp;
             }
@@ -384,7 +787,7 @@ export function createTelesaleRepository({ pool }) {
                     [String(telegramGroupId)]
                 );
                 internalGroupId = groupRes.rows[0]?.id || null;
-            } catch (_) {}
+            } catch (_) { }
         }
 
         // Kiểm tra xem telegramId này đã bị gắn cho một nhân sự khác trong nhóm chưa (dùng chung tài khoản)
@@ -400,7 +803,7 @@ export function createTelesaleRepository({ pool }) {
                     // Đặt null để không vi phạm unique index idx_employees_group_telegram_unique
                     insertTelegramId = null;
                 }
-            } catch (_) {}
+            } catch (_) { }
         }
 
         try {
@@ -430,7 +833,7 @@ export function createTelesaleRepository({ pool }) {
                          ON CONFLICT (employee_id, telegram_group_id) DO NOTHING`,
                         [created.id, String(telegramGroupId)]
                     );
-                } catch (_) {}
+                } catch (_) { }
             }
 
             return created;
@@ -466,6 +869,82 @@ export function createTelesaleRepository({ pool }) {
     }
 
     /**
+     * Lấy danh sách dịch vụ theo từng dự án và dịch vụ gần đây của nhân sự trong nhóm.
+     */
+    async function getProjectServicesMapping({ telegramGroupId, employeeId = null, employeeName = null }) {
+        try {
+            const res = await pool.query(`
+                SELECT DISTINCT
+                    COALESCE(NULLIF(TRIM(project_name), ''), 'Chung') as project_name,
+                    TRIM(service_name) as service_name
+                FROM telesale_daily_reports
+                WHERE telegram_group_id = $1 AND COALESCE(service_name, '') <> ''
+                ORDER BY project_name, service_name
+            `, [String(telegramGroupId)]);
+
+            const projectServices = {};
+            const allServicesSet = new Set();
+
+            for (const r of res.rows) {
+                const sName = normalizeServiceName(r.service_name);
+                if (!sName) continue;
+                if (!projectServices[r.project_name]) projectServices[r.project_name] = [];
+                const normKey = sName.normalize('NFC').toLowerCase();
+                if (!projectServices[r.project_name].some(s => s.normalize('NFC').toLowerCase() === normKey)) {
+                    projectServices[r.project_name].push(sName);
+                }
+                allServicesSet.add(sName);
+            }
+
+            const employeeRecentServices = {};
+            if (employeeId || employeeName) {
+                const empRes = await pool.query(`
+                    WITH ranked AS (
+                        SELECT 
+                            COALESCE(NULLIF(TRIM(project_name), ''), 'Chung') as project_name,
+                            TRIM(service_name) as service_name,
+                            report_date,
+                            ROW_NUMBER() OVER (
+                                PARTITION BY project_name, service_name 
+                                ORDER BY report_date DESC, submitted_at DESC
+                            ) as rn
+                        FROM telesale_daily_reports
+                        WHERE telegram_group_id = $1 
+                          AND (
+                              ($2::uuid IS NOT NULL AND employee_id = $2)
+                              OR ($3 <> '' AND LOWER(TRIM(employee_name)) = LOWER(TRIM($3)))
+                          )
+                          AND COALESCE(service_name, '') <> ''
+                    )
+                    SELECT project_name, service_name
+                    FROM ranked
+                    WHERE rn = 1
+                    ORDER BY project_name, service_name
+                `, [String(telegramGroupId), employeeId || null, employeeName || '']);
+
+                for (const r of empRes.rows) {
+                    const sName = normalizeServiceName(r.service_name);
+                    if (!sName) continue;
+                    if (!employeeRecentServices[r.project_name]) employeeRecentServices[r.project_name] = [];
+                    const normKey = sName.normalize('NFC').toLowerCase();
+                    if (!employeeRecentServices[r.project_name].some(s => s.normalize('NFC').toLowerCase() === normKey)) {
+                        employeeRecentServices[r.project_name].push(sName);
+                    }
+                }
+            }
+
+            return {
+                projectServices,
+                employeeRecentServices,
+                allServices: Array.from(allServicesSet)
+            };
+        } catch (err) {
+            console.warn('[getProjectServicesMapping Error]', err.message);
+            return { projectServices: {}, employeeRecentServices: {}, allServices: [] };
+        }
+    }
+
+    /**
      * Tìm tất cả các nhóm đang kích hoạt vai trò 'telesale'.
      */
     async function findActiveTelesaleGroups() {
@@ -475,6 +954,17 @@ export function createTelesaleRepository({ pool }) {
              WHERE bot_role = 'telesale' AND is_active = TRUE AND COALESCE(is_deleted, FALSE) = FALSE`
         );
         return result.rows;
+    }
+
+    async function getTelesaleSheetSettings(telegramGroupId) {
+        const result = await pool.query(
+            `SELECT telegram_group_id, customer_sheet_id, kpi_sheet_id
+             FROM telegram_groups
+             WHERE telegram_group_id = $1
+             LIMIT 1`,
+            [String(telegramGroupId)]
+        );
+        return result.rows[0] || null;
     }
 
     /**
@@ -527,7 +1017,7 @@ export function createTelesaleRepository({ pool }) {
      * Lấy danh sách ID nhân viên đã nộp báo cáo trong ngày (hỗ trợ lọc theo mốc giờ).
      */
     async function findReportedEmployeeIds(telegramGroupId, reportDate, reportSlot = null) {
-        let query = `SELECT DISTINCT employee_id FROM telesale_daily_reports
+        let query = `SELECT DISTINCT employee_id, telegram_user_id, employee_name FROM telesale_daily_reports
                      WHERE telegram_group_id = $1 AND report_date = $2`;
         const params = [String(telegramGroupId), reportDate];
         if (reportSlot && reportSlot !== 'ALL') {
@@ -535,7 +1025,29 @@ export function createTelesaleRepository({ pool }) {
             query += ` AND report_slot = $${params.length}`;
         }
         const result = await pool.query(query, params);
-        return result.rows.map(r => r.employee_id);
+        const ids = [];
+        for (const r of result.rows) {
+            if (r.employee_id) ids.push(String(r.employee_id));
+            if (r.telegram_user_id) ids.push(String(r.telegram_user_id));
+            if (r.employee_name) ids.push(String(r.employee_name));
+        }
+        return ids;
+    }
+
+    /**
+     * Đếm số lượng nhân sự duy nhất đã nộp báo cáo trong ngày theo mốc giờ.
+     */
+    async function countReportedEmployees(telegramGroupId, reportDate, reportSlot = null) {
+        let query = `SELECT COUNT(DISTINCT COALESCE(employee_id::text, telegram_user_id::text, employee_name)) as count
+                     FROM telesale_daily_reports
+                     WHERE telegram_group_id = $1 AND report_date = $2`;
+        const params = [String(telegramGroupId), reportDate];
+        if (reportSlot && reportSlot !== 'ALL') {
+            params.push(reportSlot);
+            query += ` AND report_slot = $${params.length}`;
+        }
+        const result = await pool.query(query, params);
+        return Number(result.rows[0]?.count || 0);
     }
 
     /**
@@ -667,6 +1179,7 @@ export function createTelesaleRepository({ pool }) {
         // Điểm danh
         const checkinRes = await pool.query(
             `SELECT TO_CHAR(MIN(ci.check_in_time) AT TIME ZONE 'Asia/Bangkok', 'HH24:MI:SS') AS first_checkin,
+                    TO_CHAR(MAX(ci.checkout_time) AT TIME ZONE 'Asia/Bangkok', 'HH24:MI:SS') AS last_checkout,
                     COUNT(*)::int AS count
              FROM tk_check_ins ci
              WHERE (ci.user_id = $1 OR ($2::text IS NOT NULL AND EXISTS (
@@ -677,7 +1190,9 @@ export function createTelesaleRepository({ pool }) {
         );
 
         const checkInTime = checkinRes.rows[0]?.first_checkin || null;
+        const checkOutTime = checkinRes.rows[0]?.last_checkout || null;
         const workedToday = Boolean(checkInTime) && !isOff && !isOnLeave;
+        const checkedOutToday = Boolean(checkOutTime);
 
         let statusBadge = 'NOT_CHECKED_IN';
         let statusLabel = '⚪ Chưa check-in';
@@ -696,6 +1211,8 @@ export function createTelesaleRepository({ pool }) {
         return {
             workedToday,
             checkInTime,
+            checkOutTime,
+            checkedOutToday,
             shiftType,
             isOff,
             isOnLeave,
@@ -880,11 +1397,13 @@ export function createTelesaleRepository({ pool }) {
         );
         const internalGroupId = groupRes.rows[0]?.id || null;
 
-        // Tránh ghi phạt trùng cho cùng 1 ngày
+        // Tránh ghi phạt trùng cho cùng 1 ngày (hoặc cùng 1 lý do/mốc báo cáo)
         const existRes = await pool.query(
             `SELECT id FROM tk_penalties
-             WHERE user_id = $1 AND date = $2 AND violation_type = 'LATE_REPORT' LIMIT 1`,
-            [employeeId, dateStr]
+             WHERE user_id = $1 AND date = $2 AND violation_type = 'LATE_REPORT'
+               AND ($3::text IS NULL OR reason = $3)
+             LIMIT 1`,
+            [employeeId, dateStr, reason || null]
         );
 
         if (existRes.rows.length > 0) {
@@ -917,6 +1436,21 @@ export function createTelesaleRepository({ pool }) {
         } catch (e) {
             console.error('[Telesale Dedup Error]:', e.message);
             return true;
+        }
+    }
+
+    /**
+     * Kiểm tra xem khóa dedup đã tồn tại chưa (không cố tình chèn thêm).
+     */
+    async function hasNotificationLock(dedupKey) {
+        try {
+            const res = await pool.query(
+                `SELECT 1 FROM telesale_cron_dedup WHERE dedup_key = $1 LIMIT 1;`,
+                [dedupKey]
+            );
+            return res.rowCount > 0;
+        } catch (e) {
+            return false;
         }
     }
 
@@ -963,7 +1497,7 @@ export function createTelesaleRepository({ pool }) {
             }
 
             // Gom nhóm theo Dịch vụ (phục vụ mẫu tổng hợp theo dịch vụ)
-            const svcName = (row.service_name || '').trim();
+            const svcName = normalizeServiceName(row.service_name);
             if (svcName) {
                 if (!byService[svcName]) {
                     byService[svcName] = { service_name: svcName, reports: [], totals: {} };
@@ -1050,6 +1584,20 @@ export function createTelesaleRepository({ pool }) {
                     [JSON.stringify(fields), JSON.stringify(scheduleSettings), String(telegramGroupId)]
                 );
             }
+
+            // Hỗ trợ ghi đè lịch trình theo ngày cụ thể (daily_overrides[YYYY-MM-DD])
+            if (config.schedule_settings?.daily_overrides && typeof config.schedule_settings.daily_overrides === 'object') {
+                const vnNow = new Date(Date.now() + 7 * 3600 * 1000);
+                const todayStr = vnNow.toISOString().split('T')[0];
+                const todayOverride = config.schedule_settings.daily_overrides[todayStr];
+                if (todayOverride && typeof todayOverride === 'object') {
+                    config.schedule_settings = {
+                        ...config.schedule_settings,
+                        ...todayOverride
+                    };
+                }
+            }
+
             return config;
         }
 
@@ -1110,19 +1658,84 @@ export function createTelesaleRepository({ pool }) {
         return res.rows[0];
     }
 
+    /**
+     * Tổng hợp cộng dồn cả tháng theo từng nhân sự (kèm telegram_id để lọc chính xác theo nick nộp báo cáo).
+     */
+    async function getMonthlyEmployeeSummary({ telegramGroupId, fromDate, toDate }) {
+        const res = await pool.query(
+            `SELECT
+                COALESCE(e.full_name, r.employee_name, 'Nhân sự') AS full_name,
+                MAX(e.id::text) AS employee_id,
+                ARRAY_REMOVE(ARRAY_AGG(DISTINCT NULLIF(TRIM(e.telegram_id), '')), NULL) AS telegram_ids,
+                COUNT(DISTINCT r.report_date)::int AS report_days,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'so_nhan'), '')::numeric, r.so_nhan, 0)), 0)::numeric AS so_nhan,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'toi_moi'), '')::numeric, 0)), 0)::numeric AS toi_moi,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'toi_cu'), '')::numeric, 0)), 0)::numeric AS toi_cu,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'tong_toi_hnay'), '')::numeric, r.tong_toi_hnay, 0)), 0)::numeric AS tong_toi,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'lich_hen_hom_nay'), '')::numeric, r.tong_lich, 0)), 0)::numeric AS lich_hen,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'lich_ngay_mai'), '')::numeric, r.lich_ngay_mai, 0)), 0)::numeric AS lich_ngay_mai,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'tong_bong_hnay'), '')::numeric, r.tong_bong_hnay, 0)), 0)::numeric AS tong_bong,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'ds_moi'), '')::numeric, 0)), 0)::numeric AS ds_moi,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'ds_cu'), '')::numeric, 0)), 0)::numeric AS ds_cu,
+                COALESCE(SUM(COALESCE(NULLIF((r.report_values->>'tong_ds_hnay'), '')::numeric, r.tong_ds_hnay, 0)), 0)::numeric AS tong_ds
+             FROM telesale_daily_reports r
+             LEFT JOIN employees e ON r.employee_id = e.id
+             WHERE r.telegram_group_id = $1
+               AND r.report_date >= $2::date
+               AND r.report_date <= $3::date
+             GROUP BY COALESCE(e.full_name, r.employee_name, 'Nhân sự')
+             ORDER BY tong_ds DESC, tong_toi DESC, full_name ASC`,
+            [String(telegramGroupId), fromDate, toDate]
+        );
+        return res.rows.map(row => {
+            const soNhan = Number(row.so_nhan || 0);
+            const toiMoi = Number(row.toi_moi || 0);
+            const toiCu = Number(row.toi_cu || 0);
+            const tongToi = Number(row.tong_toi || 0) || (toiMoi + toiCu);
+            const dsMoi = Number(row.ds_moi || 0);
+            const dsCu = Number(row.ds_cu || 0);
+            const tongDs = Number(row.tong_ds || 0) || (dsMoi + dsCu);
+            const tgIds = [];
+            for (const raw of (row.telegram_ids || [])) {
+                String(raw || '').replace(/\s+/g, '').split(',').filter(Boolean).forEach(t => tgIds.push(t));
+            }
+            return {
+                employee_id: row.employee_id || null,
+                telegram_ids: Array.from(new Set(tgIds)),
+                full_name: row.full_name,
+                report_days: Number(row.report_days || 0),
+                so_nhan: soNhan,
+                toi_moi: toiMoi,
+                toi_cu: toiCu,
+                tong_toi: tongToi,
+                lich_hen: Number(row.lich_hen || 0),
+                lich_ngay_mai: Number(row.lich_ngay_mai || 0),
+                tong_bong: Number(row.tong_bong || 0),
+                ds_moi: dsMoi,
+                ds_cu: dsCu,
+                tong_ds: tongDs
+            };
+        });
+    }
+
     return {
         upsertDailyReport,
         getDailyReport,
         getDailyReportsByEmployee,
         getHourlyCumulativeValues,
+        getMonthlyCumulativeValues,
+        getMonthlyTeamSummaryByProject,
+        getMonthlyEmployeeSummary,
         getMonthlyPreviousRevenue,
         findEmployeeByTelegramId,
         findEmployeeByName,
+        getTelesaleSheetSettings,
         findOrCreateEmployee,
         linkTelegramIdIfEmpty,
         findActiveTelesaleGroups,
         findMembersInTelesaleGroup,
         findReportedEmployeeIds,
+        countReportedEmployees,
         findOffDutyEmployeeIds,
         findOnLeaveEmployeeIds,
         createPenalty,
@@ -1137,6 +1750,9 @@ export function createTelesaleRepository({ pool }) {
         getFormConfig,
         saveFormConfig,
         acquireNotificationLock,
-        deleteDailyReportsNotInServices
+        hasNotificationLock,
+        deleteDailyReportsNotInServices,
+        deleteDailyReportsNotInItems,
+        getProjectServicesMapping
     };
 }

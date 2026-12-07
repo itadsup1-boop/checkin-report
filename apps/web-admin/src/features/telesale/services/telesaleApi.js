@@ -110,5 +110,31 @@ export const telesaleApi = {
       headers: authHeader()
     });
     return response.data;
+  },
+
+  /**
+   * Gửi thử Thông báo chia số vào nhóm Team Page
+   */
+  async sendLeadShare({ telegramGroupId, targetGroupId }) {
+    const response = await axios.post(`${API_URL}/admin/telesale/send-lead-share`, {
+      telegramGroupId,
+      targetGroupId
+    }, {
+      headers: authHeader()
+    });
+    return response.data;
+  },
+
+  /**
+   * Gửi thử Báo cáo toàn team về danh sách ID Telegram cá nhân (DM)
+   */
+  async sendPersonalDmReport({ telegramGroupId, recipients }) {
+    const response = await axios.post(`${API_URL}/admin/telesale/send-personal-dm-report`, {
+      telegramGroupId,
+      recipients
+    }, {
+      headers: authHeader()
+    });
+    return response.data;
   }
 };

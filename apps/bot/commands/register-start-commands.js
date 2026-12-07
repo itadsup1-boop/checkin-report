@@ -1,6 +1,92 @@
 import crypto from 'crypto';
+import {
+    buildGroupRegistrationAudit,
+    handleMemberLeftGroup,
+    isUserRegisteredInGroup,
+    recordSeenGroupMember
+} from './group-registration-audit.js';
 
 export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHelpHtml }) {
+    // Ghi nhận thụ động thành viên tương tác trong nhóm để đếm chính xác ai chưa đăng ký
+    bot.use(async (ctx, next) => {
+        if ((ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup') && ctx.from && !ctx.from.is_bot) {
+            recordSeenGroupMember(pool, ctx.chat.id, ctx.from).catch(() => {});
+        }
+        return next();
+    });
+
+    // Khi có thành viên mới vào nhóm -> chỉ ghi nhận thụ động, không tự gửi tin nhắn riêng qua bot
+    bot.on('new_chat_members', async (ctx, next) => {
+        try {
+            const isGroup = ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
+            const members = (ctx.message?.new_chat_members || []).filter(u => u && !u.is_bot);
+            if (isGroup && members.length > 0) {
+                const gId = ctx.chat.id.toString();
+                for (const m of members) {
+                    await recordSeenGroupMember(pool, gId, m);
+                }
+            }
+        } catch (err) {
+            console.warn('[RegistrationAudit] new_chat_members error:', err.message || err);
+        }
+        return next();
+    });
+
+    // Khi thành viên rời hoặc bị xóa khỏi nhóm -> tắt toàn bộ cảnh báo, xóa warning trong nhóm & gửi thông báo về trang quản trị
+    bot.on('left_chat_member', async (ctx, next) => {
+        try {
+            const isGroup = ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
+            const leftUser = ctx.message?.left_chat_member;
+            if (isGroup && leftUser && !leftUser.is_bot) {
+                await handleMemberLeftGroup({
+                    pool,
+                    groupId: ctx.chat.id.toString(),
+                    groupName: ctx.chat.title || '',
+                    user: leftUser
+                });
+            }
+        } catch (err) {
+            console.warn('[MemberLeft] left_chat_member error:', err.message || err);
+        }
+        return next();
+    });
+
+    // Bắt thêm sự kiện chat_member (khi bot có quyền admin nhận cập nhật kick/leave mà không có service message)
+    bot.on('chat_member', async (ctx, next) => {
+        try {
+            const isGroup = ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
+            const newMember = ctx.update?.chat_member?.new_chat_member;
+            const status = newMember?.status;
+            if (isGroup && newMember?.user && !newMember.user.is_bot && (status === 'left' || status === 'kicked')) {
+                await handleMemberLeftGroup({
+                    pool,
+                    groupId: ctx.chat.id.toString(),
+                    groupName: ctx.chat.title || '',
+                    user: newMember.user
+                });
+            }
+        } catch (err) {
+            console.warn('[MemberLeft] chat_member error:', err.message || err);
+        }
+        return next();
+    });
+
+    // Lệnh cho Quản lý kiểm tra nhanh ai đã đăng ký / chưa đăng ký ngay trong nhóm (không gửi tin nhắn riêng qua bot)
+    bot.command(['check_dangky', 'ds_dangky', 'kiemtra_dangky'], async (ctx) => {
+        try {
+            const isGroup = ctx.chat?.type === 'group' || ctx.chat?.type === 'supergroup';
+            if (!isGroup) {
+                await ctx.reply('ℹ️ Vui lòng gõ /check_dangky ngay trong nhóm cần kiểm tra.');
+                return;
+            }
+            const gId = ctx.chat.id.toString();
+            const gName = ctx.chat.title || 'Nhóm làm việc';
+            const audit = await buildGroupRegistrationAudit({ bot, pool, groupId: gId, groupName: gName });
+            await ctx.reply(audit.html, { parse_mode: 'HTML' });
+        } catch (err) {
+            console.error('[RegistrationAudit] /check_dangky error:', err.message || err);
+        }
+    });
     // ==========================================
     // 4. CẤU HÌNH BOT TELEGRAM
     // ==========================================
@@ -8,31 +94,32 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
         try {
             const isGroup = ctx.chat.type === 'group' || ctx.chat.type === 'supergroup';
             const miniAppUrl = process.env.MINI_APP_URL || 'https://YOUR_TUNNEL.trycloudflare.com';
-    
+
             if (isGroup) {
                 const groupName = ctx.chat.title || 'Nhóm làm việc';
                 const groupId = ctx.chat.id.toString();
-    
+
                 // Auto-update/insert group details
                 const groupRes = await pool.query(
                     'INSERT INTO telegram_groups (telegram_group_id, group_name) VALUES ($1, $2) ON CONFLICT (telegram_group_id) DO UPDATE SET group_name = EXCLUDED.group_name RETURNING bot_role',
                     [groupId, groupName]
                 );
                 const botRole = groupRes.rows[0]?.bot_role;
-    
+                const userRegistered = await isUserRegisteredInGroup(pool, groupId, ctx.from?.id);
+
                 // Sinh Web App URL trực tiếp thay vì startapp
                 const botUsername = ctx.botInfo?.username || process.env.BOT_USERNAME || 'bot';
                 const appShortName = process.env.TELEGRAM_MINI_APP_SHORT_NAME || 'app';
                 const token = process.env.TELEGRAM_BOT_TOKEN || '';
                 const ts = Date.now();
-    
+
                 const createWebAppUrl = (action, targetPage) => {
                     const dataString = `${action}:${groupId}:${ts}`;
                     const sig = crypto.createHmac('sha256', token).update(dataString).digest('hex');
                     // Bắt buộc dùng deep link (url) vì Telegram chặn web_app trong group chat
                     return `https://t.me/${botUsername}/${appShortName}?startapp=${action}_${groupId}_${ts}_${sig}`;
                 };
-    
+
                 const registerUrl = createWebAppUrl('register', 'register.html');
                 const scheduleclientUrl = createWebAppUrl('scheduleclient', 'schedule_client.html');
                 const scheduleUrl = createWebAppUrl('schedule', 'schedule.html');
@@ -40,12 +127,14 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                 const checkinUrl = createWebAppUrl('checkin', 'checkin_upload.html');
                 const statsUrl = createWebAppUrl('stats', 'stats.html');
                 const baocaoUrl = createWebAppUrl('baocao', 'form.html');
+                const reportPenaltyUrl = createWebAppUrl('reportpenalty', 'report_penalties.html');
                 const customerUrl = createWebAppUrl('customer', 'customer_form.html');
                 const telesaleUrl = createWebAppUrl('telesale', 'telesale.html');
-    
+                const branchReportUrl = createWebAppUrl('branchreport', 'branch_report.html');
+
                 const schedclientSig = crypto.createHmac('sha256', token).update(`scheduleclient:${ctx.chat.id}:${ts}`).digest('hex');
                 const scheduleclientUrl2 = `https://t.me/${botUsername}/${appShortName}?startapp=scheduleclient_${ctx.chat.id}_${ts}_${schedclientSig}`;
-    
+
                 const makeupclientSig = crypto.createHmac('sha256', token).update(`makeupclient:${ctx.chat.id}:${ts}`).digest('hex');
                 const makeupclientUrl = `https://t.me/${botUsername}/${appShortName}?startapp=makeupclient_${ctx.chat.id}_${ts}_${makeupclientSig}`;
 
@@ -57,10 +146,10 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
 
                 const tourcheckSig = crypto.createHmac('sha256', token).update(`tourcheck:${ctx.chat.id}:${ts}`).digest('hex');
                 const tourcheckUrl = `https://t.me/${botUsername}/${appShortName}?startapp=tourcheck_${ctx.chat.id}_${ts}_${tourcheckSig}`;
-    
+
                 // Generate dmUrl (Direct Message URL) for Report Form
                 const dmUrl = `https://t.me/${botUsername}`; // Used for 'Điền Form Báo Cáo' which typically opens PM
-    
+
                 if (!botRole) {
                     await ctx.reply(
                         `⚠️ Nhóm chưa được phân quyền. Vui lòng liên hệ Admin để set quyền cho Bot trong nhóm này.`,
@@ -74,7 +163,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                             reply_markup: {
                                 inline_keyboard: [
                                     [
-                                        { text: '👤 Đăng ký tài khoản', url: registerUrl },
+                                        ...(!userRegistered ? [{ text: '👤 Đăng ký tài khoản', url: registerUrl }] : []),
                                         { text: '📸 Check-in / Check-out (Ảnh / Video)', url: checkinUrl }
                                     ],
                                     [
@@ -93,16 +182,14 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                     const whExportUrl = createWebAppUrl('whexport', 'warehouse_export.html');
                     const whInventoryUrl = createWebAppUrl('whinventory', 'warehouse_inventory.html');
                     const whPricingUrl = createWebAppUrl('whpricing', 'warehouse_pricing.html');
-    
+
                     await ctx.reply(
                         `Vui lòng chọn chức năng:`,
                         {
                             parse_mode: 'HTML',
                             reply_markup: {
                                 inline_keyboard: [
-                                    [
-                                        { text: '👤 Đăng ký tài khoản', url: registerUrl }
-                                    ],
+                                    ...(!userRegistered ? [[{ text: '👤 Đăng ký tài khoản', url: registerUrl }]] : []),
                                     [
                                         { text: '📥 Nhập kho', url: whImportUrl },
                                         { text: '📤 Xuất kho', url: whExportUrl }
@@ -126,15 +213,16 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                             parse_mode: 'HTML',
                             reply_markup: {
                                 inline_keyboard: [
-                                    [
-                                        { text: '👤 Đăng Ký Tài Khoản', url: registerUrl }
-                                    ],
+                                    ...(!userRegistered ? [[{ text: '👤 Đăng Ký Tài Khoản', url: registerUrl }]] : []),
                                     [
                                         { text: '📝 Điền Báo Cáo KPI (Form)', url: baocaoUrl }
                                     ],
                                     [
                                         { text: '🔄 Cập Nhật Báo Cáo', callback_data: 'CHECK_UPDATE_REPORT' },
                                         { text: '📅 Đặt Lịch / Check Lịch', url: scheduleclientUrl2 }
+                                    ],
+                                    [
+                                        { text: '📋 DS Phạt', url: reportPenaltyUrl }
                                     ]
                                 ]
                             }
@@ -147,9 +235,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                             parse_mode: 'HTML',
                             reply_markup: {
                                 inline_keyboard: [
-                                    [
-                                        { text: '👤 Đăng Ký Tài Khoản', url: registerUrl }
-                                    ],
+                                    ...(!userRegistered ? [[{ text: '👤 Đăng Ký Tài Khoản', url: registerUrl }]] : []),
                                     [
                                         { text: '💆‍♀️ Báo Tour', url: tourclientUrl }
                                     ],
@@ -168,9 +254,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                             parse_mode: 'HTML',
                             reply_markup: {
                                 inline_keyboard: [
-                                    [
-                                        { text: '👤 Đăng Ký Tài Khoản', url: registerUrl }
-                                    ],
+                                    ...(!userRegistered ? [[{ text: '👤 Đăng Ký Tài Khoản', url: registerUrl }]] : []),
                                     [
                                         { text: '☘️ Điền Thông Tin Khách Hàng', url: customerUrl }
                                     ]
@@ -201,26 +285,43 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                                     [
                                         { text: '📋 Lịch Sử', url: retailHistoryUrl }
                                     ],
-                                    [
-                                        { text: '👤 Đăng Ký Tài Khoản', url: registerUrl }
-                                    ]
+                                    ...(!userRegistered ? [[{ text: '👤 Đăng Ký Tài Khoản', url: registerUrl }]] : [])
                                 ]
                             }
                         }
                     );
                 } else if (botRole === 'telesale') {
                     await ctx.reply(
-                        `📊 <b>HỆ THỐNG BÁO CÁO TELESALE</b>`,
+                        `📊 <b>HỆ THỐNG BÁO CÁO</b>`,
                         {
                             parse_mode: 'HTML',
                             reply_markup: {
                                 inline_keyboard: [
                                     [
-                                        { text: '📊 Điền Báo Cáo Telesale', url: telesaleUrl }
+                                        { text: '📝 Điền Báo Cáo', url: telesaleUrl }
                                     ],
                                     [
-                                        { text: '👤 Đăng Ký Tài Khoản', url: registerUrl }
-                                    ]
+                                        { text: '📊 Thống Kê BC Tổng', callback_data: `telesale_stats_menu:${groupId}` }
+                                    ],
+                                    ...(!userRegistered ? [[{ text: '👤 Đăng Ký Tài Khoản', url: registerUrl }]] : [])
+                                ]
+                            }
+                        }
+                    );
+                } else if (botRole === 'branch_report') {
+                    await ctx.reply(
+                        `📋 <b>HỆ THỐNG BÁO CÁO CƠ SỞ</b>\n\n👇 Bấm nút bên dưới để nộp báo cáo hằng ngày, kiểm tra doanh số cá nhân hoặc đăng ký tài khoản:`,
+                        {
+                            parse_mode: 'HTML',
+                            reply_markup: {
+                                inline_keyboard: [
+                                    [
+                                        { text: '📝 Nộp Báo Cáo Cơ Sở', url: branchReportUrl }
+                                    ],
+                                    [
+                                        { text: '📊 Kiểm tra doanh số cá nhân', callback_data: `br_my_sales:${ctx.chat.id}` }
+                                    ],
+                                    ...(!userRegistered ? [[{ text: '👤 Đăng Ký Tài Khoản', url: registerUrl }]] : [])
                                 ]
                             }
                         }
@@ -229,11 +330,11 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
             } else {
                 // Private Chat Flow
                 const startPayload = ctx.startPayload;
-    
+
                 if (startPayload && startPayload.startsWith('reg_')) {
                     const groupId = startPayload.replace('reg_', '');
                     const registerUrl = `${miniAppUrl}/mini-app/register.html?chat_id=${groupId}`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Đăng ký ngay</b> dưới đây để hoàn tất thông tin cá nhân:`,
@@ -251,7 +352,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                 } else if (startPayload && startPayload.startsWith('sched_')) {
                     const groupId = startPayload.replace('sched_', '');
                     const scheduleUrl = `${miniAppUrl}/mini-app/schedule.html?chat_id=${groupId}`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Đăng ký lịch</b> dưới đây để xếp ca làm việc tuần tiếp theo:`,
@@ -269,7 +370,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                 } else if (startPayload && startPayload.startsWith('leave_')) {
                     const groupId = startPayload.replace('leave_', '');
                     const leaveUrl = `${miniAppUrl}/mini-app/urgent_leave.html?chat_id=${groupId}`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Báo nghỉ đột xuất</b> dưới đây để gửi yêu cầu nghỉ hoặc đi muộn:`,
@@ -287,7 +388,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                 } else if (startPayload && startPayload.startsWith('checkin_')) {
                     const groupId = startPayload.replace('checkin_', '');
                     const checkinUrl = `${miniAppUrl}/mini-app/checkin_upload.html?chat_id=${groupId}`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Check-in / Check-out (Ảnh / Video)</b> dưới đây để điểm danh / check-out:`,
@@ -305,7 +406,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                 } else if (startPayload && startPayload.startsWith('stats_')) {
                     const groupId = startPayload.replace('stats_', '');
                     const statsUrl = `${miniAppUrl}/mini-app/stats.html?chat_id=${groupId}`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Xem thống kê của tôi</b> dưới đây để theo dõi lịch tuần này, tuần sau và lịch sử đi muộn/tiền phạt tháng này:`,
@@ -324,7 +425,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                     const payloadParts = startPayload.split('_');
                     const groupId = payloadParts[1] || startPayload.replace('customer_', '');
                     const formUrl = `${miniAppUrl}/mini-app/customer_form.html?chat_id=${groupId}`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Điền thông tin khách hàng</b> dưới đây để bắt đầu nhập thông tin:`,
@@ -345,7 +446,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                     const ts = payloadParts[2];
                     const sig = payloadParts[3];
                     const formUrl = `${miniAppUrl}/mini-app/warehouse_import.html?chat_id=${groupId}&ts=${ts}&sig=${sig}&action=whimport`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Nhập Kho</b> dưới đây để bắt đầu nhập sản phẩm:`,
@@ -370,7 +471,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                     // theo dịch vụ ngay trong màn hình chọn loại đơn. Bot không cần truy
                     // vấn cờ để chọn trang nữa nên bỏ được một query mỗi lần mở link.
                     const formUrl = `${miniAppUrl}/mini-app/warehouse_export.html?chat_id=${groupId}&ts=${ts}&sig=${sig}&action=whexport`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Xuất Kho</b> dưới đây để gửi yêu cầu xuất sản phẩm:`,
@@ -391,7 +492,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                     const ts = payloadParts[2];
                     const sig = payloadParts[3];
                     const formUrl = `${miniAppUrl}/mini-app/warehouse_inventory.html?chat_id=${groupId}&ts=${ts}&sig=${sig}&action=whinventory`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Vui lòng nhấn nút <b>Xem Tồn Kho</b> dưới đây để kiểm tra số lượng hàng trong kho:`,
@@ -417,9 +518,9 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                     await ctx.reply(
                         isHistory
                             ? `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
-                              `Vui lòng nhấn nút <b>📋 Lịch Sử</b> dưới đây để kiểm tra số lượng và danh sách các điểm bán đã gửi:`
+                            `Vui lòng nhấn nút <b>📋 Lịch Sử</b> dưới đây để kiểm tra số lượng và danh sách các điểm bán đã gửi:`
                             : `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
-                              `Vui lòng nhấn nút <b>📸 Check-in Điểm Bán</b> dưới đây để mở form chụp ảnh và cập nhật tiến độ KPI:`,
+                            `Vui lòng nhấn nút <b>📸 Check-in Điểm Bán</b> dưới đây để mở form chụp ảnh và cập nhật tiến độ KPI:`,
                         {
                             parse_mode: 'HTML',
                             reply_markup: {
@@ -443,23 +544,13 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
 
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
-                        `Vui lòng nhấn nút <b>Điền Báo Cáo Telesale</b> dưới đây để mở form báo cáo:\n\n` +
-                        `<i>(Hoặc sao chép mẫu báo cáo bên dưới để gửi vào nhóm chat)</i>\n` +
-                        `<code>Nhân sự: \n` +
-                        `Số nhận: \n` +
-                        `Số trùng / KNC/ Văng: \n` +
-                        `Số lịch PV mới: \n` +
-                        `Số lịch PV cũ: \n` +
-                        `Lịch hẹn ngày mai: \n` +
-                        `Tổng tới hôm nay: \n` +
-                        `Tổng bong hôm nay: \n` +
-                        `TỔNG DS hnay: </code>`,
+                        `Vui lòng nhấn nút <b>Điền Báo Cáo</b> dưới đây để mở form báo cáo:`,
                         {
                             parse_mode: 'HTML',
                             reply_markup: {
                                 inline_keyboard: [
                                     [
-                                        { text: '📊 Điền Báo Cáo Telesale', web_app: { url: formUrl } }
+                                        { text: '📊 Điền Báo Cáo', web_app: { url: formUrl } }
                                     ]
                                 ]
                             }
@@ -476,19 +567,19 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                         if (empCheck.rows[0]?.role === 'Telesale') {
                             isTelesaleEmp = true;
                         }
-                    } catch (e) {}
+                    } catch (e) { }
 
                     if (isTelesaleEmp) {
                         const directFormUrl = `${miniAppUrl}/mini-app/telesale.html?user_id=${ctx.from.id}`;
                         await ctx.reply(
                             `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
-                            `Vui lòng nhấn nút <b>Điền Báo Cáo Telesale</b> dưới đây để mở form báo cáo:`,
+                            `Vui lòng nhấn nút <b>Điền Báo Cáo</b> dưới đây để mở form báo cáo:`,
                             {
                                 parse_mode: 'HTML',
                                 reply_markup: {
                                     inline_keyboard: [
                                         [
-                                            { text: '📊 Điền Báo Cáo Telesale', web_app: { url: directFormUrl } }
+                                            { text: '📊 Điền Báo Cáo', web_app: { url: directFormUrl } }
                                         ]
                                     ]
                                 }
@@ -499,7 +590,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
 
                     const botInfo = await ctx.telegram.getMe();
                     const addToGroupUrl = `https://t.me/${botInfo.username}?startgroup=true`;
-    
+
                     await ctx.reply(
                         `👋 Xin chào <b>${ctx.from.first_name}</b>!\n\n` +
                         `Để đăng ký tài khoản hoặc lịch làm việc, vui lòng nhấn các nút trong nhóm làm việc của bạn.\n\n` +
@@ -521,7 +612,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
             console.error('Lỗi startHandler:', e?.stack || e);
         }
     }
-    
+
     bot.start(startHandler);
     bot.command(['app', 'menu', 'setup', 'chamcong', 'form', 'lamviec', 'tienich'], startHandler);
     bot.command(['help', 'huongdan'], async (ctx) => {

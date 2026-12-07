@@ -12,7 +12,10 @@ import {
   ChevronDown,
   Layers,
   Plus,
-  Trash2
+  Trash2,
+  Send,
+  UserPlus,
+  Users
 } from 'lucide-react';
 import {
   ORIGINAL_DEFAULT_FIELDS,
@@ -20,6 +23,7 @@ import {
   DEFAULT_MULTI_SLOTS,
   calculateLateRemindTime
 } from '../constants/telesaleDefaults.js';
+import { telesaleApi } from '../services/telesaleApi.js';
 
 export default function TelesaleScheduleTab({
   config,
@@ -58,6 +62,74 @@ export default function TelesaleScheduleTab({
 
   const [syncingSheet, setSyncingSheet] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
+  const [newDmId, setNewDmId] = useState('');
+  const [newDmLabel, setNewDmLabel] = useState('');
+  const [sendingLeadShare, setSendingLeadShare] = useState(false);
+  const [sendingPersonalDm, setSendingPersonalDm] = useState(false);
+  const [dispatchNotice, setDispatchNotice] = useState(null);
+
+  const personalDmRecipients = Array.isArray(schedule.personal_dm_recipients)
+    ? schedule.personal_dm_recipients
+    : [];
+
+  const handleAddDmRecipient = () => {
+    const cleanId = newDmId.trim();
+    if (!/^-?\d+$/.test(cleanId)) {
+      setDispatchNotice({ type: 'error', text: 'Telegram ID không hợp lệ (chỉ nhập chữ số, ví dụ: 5491701007).' });
+      return;
+    }
+    if (personalDmRecipients.some(r => String(r.telegram_id || r) === cleanId)) {
+      setDispatchNotice({ type: 'error', text: `Telegram ID ${cleanId} đã có trong danh sách.` });
+      return;
+    }
+    const nextList = [
+      ...personalDmRecipients,
+      { telegram_id: cleanId, label: newDmLabel.trim() || `ID ${cleanId}` }
+    ];
+    handleChangeSchedule('personal_dm_recipients', nextList);
+    setNewDmId('');
+    setNewDmLabel('');
+    setDispatchNotice(null);
+  };
+
+  const handleRemoveDmRecipient = (tgId) => {
+    const nextList = personalDmRecipients.filter(r => String(r.telegram_id || r) !== String(tgId));
+    handleChangeSchedule('personal_dm_recipients', nextList);
+  };
+
+  const handleTestSendLeadShare = async () => {
+    if (!groupId) return;
+    setSendingLeadShare(true);
+    setDispatchNotice(null);
+    try {
+      const res = await telesaleApi.sendLeadShare({
+        telegramGroupId: groupId,
+        targetGroupId: schedule.lead_share_target_group_id || ''
+      });
+      setDispatchNotice({ type: 'success', text: res.message || 'Đã gửi thử Thông báo chia số thành công!' });
+    } catch (err) {
+      setDispatchNotice({ type: 'error', text: err.response?.data?.error || err.message || 'Gửi thử thất bại' });
+    } finally {
+      setSendingLeadShare(false);
+    }
+  };
+
+  const handleTestSendPersonalDm = async () => {
+    if (!groupId) return;
+    setSendingPersonalDm(true);
+    setDispatchNotice(null);
+    try {
+      const res = await telesaleApi.sendPersonalDmReport({
+        telegramGroupId: groupId,
+        recipients: personalDmRecipients
+      });
+      setDispatchNotice({ type: 'success', text: res.message || 'Đã gửi thử Báo cáo Toàn Team tới các nick cá nhân!' });
+    } catch (err) {
+      setDispatchNotice({ type: 'error', text: err.response?.data?.error || err.message || 'Gửi thử thất bại' });
+    } finally {
+      setSendingPersonalDm(false);
+    }
+  };
 
   const allFields = (config?.fields && config.fields.length > 0) ? config.fields : ORIGINAL_DEFAULT_FIELDS;
   const activeFields = allFields.filter(f => !f.is_hidden);
@@ -823,6 +895,205 @@ export default function TelesaleScheduleTab({
               </div>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* KÊNH GỬI TỰ ĐỘNG: THÔNG BÁO CHIA SỐ (TEAM PAGE) & BÁO CÁO TEAM CUỐI NGÀY (DM CÁ NHÂN) */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* 1. Gửi Báo Cáo Toàn Team Cuối Ngày Về ID Telegram Cá Nhân */}
+        <div className="rounded-2xl border border-blue-200 bg-white p-5 shadow-xs space-y-4">
+          <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <UserPlus className="h-4 w-4 text-blue-600" />
+                Gửi Báo Cáo Toàn Team → Telegram Cá Nhân (DM)
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Tự động gửi ảnh Báo cáo Toàn Team (Hôm nay + Cả tháng) &amp; danh sách nhân sự chưa báo cáo về các nick Telegram cá nhân hàng ngày.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={Boolean(schedule.personal_dm_report_enabled)}
+                onChange={(e) => handleChangeSchedule('personal_dm_report_enabled', e.target.checked)}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span className="text-xs font-semibold text-slate-700">Bật</span>
+            </label>
+          </div>
+
+          {/* Thêm ID Telegram */}
+          <div className="space-y-2">
+            <label className="block text-xs font-semibold text-slate-700">
+              Danh sách ID Telegram nhận báo cáo hàng ngày ({personalDmRecipients.length})
+            </label>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={newDmId}
+                onChange={(e) => setNewDmId(e.target.value)}
+                placeholder="Nhập Telegram ID (vd: 5491701007)"
+                className="flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newDmLabel}
+                onChange={(e) => setNewDmLabel(e.target.value)}
+                placeholder="Tên gợi nhớ (vd: Sếp)"
+                className="sm:w-36 rounded-lg border border-slate-300 px-3 py-1.5 text-xs focus:border-blue-500 focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={handleAddDmRecipient}
+                className="inline-flex items-center justify-center gap-1 rounded-lg bg-blue-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 active:scale-95 transition"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Thêm ID</span>
+              </button>
+            </div>
+
+            {personalDmRecipients.length > 0 ? (
+              <div className="flex flex-wrap gap-2 pt-1">
+                {personalDmRecipients.map((r) => {
+                  const tgId = typeof r === 'object' ? r.telegram_id : String(r);
+                  const lbl = typeof r === 'object' ? (r.label || tgId) : String(r);
+                  return (
+                    <span
+                      key={tgId}
+                      className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-3 py-1 text-xs font-semibold text-blue-900"
+                    >
+                      <span>{lbl}</span>
+                      <span className="text-[11px] font-mono text-blue-600">({tgId})</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveDmRecipient(tgId)}
+                        className="ml-0.5 text-blue-500 hover:text-rose-600"
+                        title="Xóa ID này"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </span>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-400 italic">Chưa có Telegram ID nào. Nhập ID và bấm "Thêm ID" rồi Lưu cấu hình.</p>
+            )}
+          </div>
+
+          {/* Thời điểm kích hoạt */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2.5 text-xs">
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={schedule.personal_dm_after_checkout !== false}
+                onChange={(e) => handleChangeSchedule('personal_dm_after_checkout', e.target.checked)}
+                className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+              />
+              <span className="font-medium text-slate-700">
+                Tự động gửi ngay khi 100% nhân sự đi làm hôm nay đã check-out
+              </span>
+            </label>
+
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-600">Giờ chốt dự phòng (nếu có nhân sự quên check-out):</span>
+              <input
+                type="time"
+                value={schedule.personal_dm_fallback_time || '19:00'}
+                onChange={(e) => handleChangeSchedule('personal_dm_fallback_time', e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleTestSendPersonalDm}
+              disabled={sendingPersonalDm || personalDmRecipients.length === 0}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-blue-300 bg-blue-50 px-3.5 py-1.5 text-xs font-semibold text-blue-700 hover:bg-blue-100 active:scale-95 disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{sendingPersonalDm ? 'Đang gửi...' : 'Gửi thử DM ngay'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* 2. Thông Báo Chia Số → Nhóm Team Page (07:00 sáng, 1 lần/ngày) */}
+        <div className="rounded-2xl border border-emerald-200 bg-white p-5 shadow-xs space-y-4">
+          <div className="flex items-start justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Users className="h-4 w-4 text-emerald-600" />
+                Thông Báo Chia Số → Nhóm Team Page (1 lần/ngày)
+              </h3>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Đọc trực tiếp tab <b>Thông báo chia số</b> (Google Sheet) và tự động gửi đúng 1 lần mỗi sáng lúc 07:00 vào nhóm Team Page.
+              </p>
+            </div>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer shrink-0">
+              <input
+                type="checkbox"
+                checked={Boolean(schedule.lead_share_notify_enabled)}
+                onChange={(e) => handleChangeSchedule('lead_share_notify_enabled', e.target.checked)}
+                className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+              />
+              <span className="text-xs font-semibold text-slate-700">Bật</span>
+            </label>
+          </div>
+
+          <div className="space-y-3 text-xs">
+            <div>
+              <label className="block font-semibold text-slate-700 mb-1">
+                ID nhóm Telegram Team Page nhận thông báo
+              </label>
+              <input
+                type="text"
+                value={schedule.lead_share_target_group_id || ''}
+                onChange={(e) => handleChangeSchedule('lead_share_target_group_id', e.target.value.trim())}
+                placeholder="Nhập Chat ID nhóm Team Page (vd: -100xxxxxxxxxx)"
+                className="w-full rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-mono focus:border-emerald-500 focus:outline-none"
+              />
+              <p className="text-[11px] text-slate-400 mt-1">
+                Thêm bot vào nhóm Team Page rồi dán Chat ID vào đây (chỉ gửi đúng 1 lần/ngày).
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+              <span className="font-medium text-slate-700">Giờ gửi Thông báo chia số hàng ngày:</span>
+              <input
+                type="time"
+                value={schedule.lead_share_notify_time || '07:00'}
+                onChange={(e) => handleChangeSchedule('lead_share_notify_time', e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-semibold text-slate-800"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleTestSendLeadShare}
+              disabled={sendingLeadShare || !schedule.lead_share_target_group_id}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-300 bg-emerald-50 px-3.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 active:scale-95 disabled:opacity-50"
+            >
+              <Send className="h-3.5 w-3.5" />
+              <span>{sendingLeadShare ? 'Đang gửi...' : 'Gửi thử chia số ngay'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {dispatchNotice && (
+        <div
+          className={`rounded-xl border p-3 text-xs font-medium ${
+            dispatchNotice.type === 'success'
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-800'
+          }`}
+        >
+          {dispatchNotice.text}
         </div>
       )}
     </div>
