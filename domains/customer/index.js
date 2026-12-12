@@ -28,6 +28,7 @@ import { createSummarizeDailyCustomers } from './application/summarize-daily-cus
 import { createReviewCustomerSales } from './application/review-customer-sales.js';
 import { registerCustomerRoutes } from './interfaces/miniapp-api/customer-routes.js';
 import { registerCustomerPipelineRoutes } from './interfaces/miniapp-api/customer-pipeline-routes.js';
+import { registerHandoverReview } from './interfaces/telegram/handover-review.js';
 import { registerCustomerSalesAdminRoutes } from './interfaces/admin-api/customer-sales-admin-routes.js';
 import { registerGroupReminderAdminRoutes } from './interfaces/admin-api/group-reminder-admin-routes.js';
 import { registerCrossAuditRoutes } from './interfaces/admin-api/cross-audit-routes.js';
@@ -93,6 +94,7 @@ export function registerCustomerModule({
     }
 
     registerCustomerRoutes({ botApp, authenticateTelegramMiniApp, uploadCustomerMedia, createCustomerRecord });
+    registerHandoverReview({ botApp, bot, pool, authenticateTelegramMiniApp, salesSheet });
     registerCustomerPipelineRoutes({ botApp, pool, bot, notifier, drive, salesRepository, salesSheet, uploadCustomerMedia, escapeHtml });
     registerCustomerMediaReply({ bot, getGroupRole, acceptTelegramMedia });
     registerCustomerSalesApproval({ bot, reviewCustomerSales, staffRepository, escapeHtml });

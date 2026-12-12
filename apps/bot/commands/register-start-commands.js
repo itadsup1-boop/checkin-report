@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { HANDOVER_CHAT } from '../../../domains/customer/domain/handover-group.js';
 import {
     buildGroupRegistrationAudit,
     handleMemberLeftGroup,
@@ -294,9 +295,10 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                             {
                                 parse_mode: 'HTML',
                                 reply_markup: {
-                                    inline_keyboard: [[
-                                        { text: 'Bàn Giao Khách Nội Khoa (Form)', url: customerUrl }
-                                    ]]
+                                    inline_keyboard: groupId === HANDOVER_CHAT ? [
+                                        [{ text: 'Bàn giao khách mới', url: customerUrl }],
+                                        [{ text: 'Sửa / Xóa bàn giao', url: createWebAppUrl('customeredit', 'customer_form.html') }]
+                                    ] : [[{ text: 'Bàn Giao Khách Nội Khoa (Form)', url: customerUrl }]]
                                 }
                             }
                         );

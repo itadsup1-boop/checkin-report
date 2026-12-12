@@ -213,12 +213,13 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
         const actor = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(' ') || ctx.from?.username || 'Tư vấn viên';
         try {
             if (pool) {
-                await pool.query(
+                const claimed = await pool.query(
                     `UPDATE public.customer_records
                      SET consultant = COALESCE(NULLIF(consultant, ''), $2)
-                     WHERE id = $1`,
+                     WHERE id = $1 AND workflow_stage = 'RECEPTION'`,
                     [recordId, actor]
                 );
+                if (!claimed.rowCount) return ctx.answerCbQuery('Phiếu đã xử lý.', { show_alert: true });
             }
             const oldText = ctx.callbackQuery?.message?.text || '';
             const oldMarkup = ctx.callbackQuery?.message?.reply_markup;
@@ -244,7 +245,7 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
         const actor = [ctx.from?.first_name, ctx.from?.last_name].filter(Boolean).join(' ') || ctx.from?.username || 'Nhân viên';
         try {
             if (pool) {
-                await pool.query(
+                const marked = await pool.query(
                     `UPDATE public.customer_records
                      SET workflow_stage = 'BONG',
                          approval_status = 'REJECTED',
@@ -252,9 +253,10 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
                              WHEN COALESCE(sales_note, '') = '' THEN $2
                              ELSE sales_note || ' | ' || $2
                          END
-                     WHERE id = $1`,
+                     WHERE id = $1 AND workflow_stage = 'RECEPTION' AND pending_edit_payload IS NULL`,
                     [recordId, `Khách bong — ${actor}`]
                 );
+                if (!marked.rowCount) return ctx.answerCbQuery('Phiếu đã xử lý. Vui lòng gửi yêu cầu sửa hoặc xóa.', { show_alert: true });
             }
             const oldText = ctx.callbackQuery?.message?.text || '';
             await ctx.editMessageText(

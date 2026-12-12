@@ -189,10 +189,10 @@ export function createProgressOverlay() {
     };
 }
 
-export function successScreen({ description, onClose }) {
+export function successScreen({ title = 'Đã ghi nhận hồ sơ', description, onClose }) {
     return h('div', { class: 'success-screen' },
         h('div', { class: 'success-icon' }, '✅'),
-        h('div', { class: 'success-title' }, 'Đã ghi nhận hồ sơ'),
+        h('div', { class: 'success-title' }, title),
         h('div', { class: 'success-desc' }, description),
         h('button', { class: cx('btn', 'btn-success'), type: 'button', onClick: onClose },
             'Hoàn tất & đóng')

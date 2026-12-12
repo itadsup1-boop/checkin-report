@@ -8,6 +8,7 @@
 
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { HANDOVER_CHAT } from '../../domain/handover-group.js';
 import {
     APPROVAL_STATUS,
     parsePaymentBreakdown,
@@ -283,6 +284,13 @@ export function registerCustomerPipelineRoutes({
             ].filter(Boolean).map(String)));
 
             const isApprovalGroup = String(routing.approval_group_id || '') === chatId;
+            const sourceFilter = chatId === HANDOVER_CHAT
+                ? `(tg.telegram_group_id = $1 OR (
+                    tg.sync_routing->>'enabled' = 'true'
+                    AND tg.sync_routing->>'handover_group_id' = $1
+                    AND tg.sync_routing->>'reception_group_id' = tg.telegram_group_id
+                )) AND cr.approval_status IS DISTINCT FROM 'REJECTED'`
+                : 'tg.telegram_group_id = ANY($1::text[])';
             const stageFilter = isApprovalGroup
                 ? `(cr.workflow_stage = 'RECEPTION' OR (cr.workflow_stage = 'HANDOVER' AND COALESCE(cr.bill_amount, 0) = 0 AND COALESCE(cr.paid_amount, 0) = 0))`
                 : `cr.workflow_stage = 'RECEPTION'`;
@@ -294,12 +302,12 @@ export function registerCustomerPipelineRoutes({
                         cr.warranty, cr.commitment, cr.gift, cr.sales_note, cr.created_at
                  FROM public.customer_records cr
                  JOIN public.telegram_groups tg ON tg.id = cr.group_id
-                 WHERE tg.telegram_group_id = ANY($1::text[])
+                 WHERE ${sourceFilter}
                    AND ${stageFilter}
                    AND cr.record_date >= (CURRENT_DATE - INTERVAL '3 days')
                  ORDER BY cr.created_at DESC
                  LIMIT 30`,
-                [relatedTgIds]
+                [chatId === HANDOVER_CHAT ? chatId : relatedTgIds]
             );
             res.json({
                 success: true,
@@ -434,7 +442,8 @@ export function registerCustomerPipelineRoutes({
                 for (const targetTg of forwardTargets) {
                     try {
                         const sig = crypto.createHmac('sha256', token).update(`customer:${targetTg}:${ts}`).digest('hex');
-                        const targetFormUrl = `https://t.me/${botUsername}/${appShortName}?startapp=customer_${targetTg}_${ts}_${sig}`;
+                        const suffix = targetTg === HANDOVER_CHAT ? '_' + rec.id : '';
+                        const targetFormUrl = `https://t.me/${botUsername}/${appShortName}?startapp=customer_${targetTg}_${ts}_${sig}${suffix}`;
                         const isProfileTarget = String(group.sync_routing?.profile_group_id || '') === targetTg;
                         const handoverCard = [
                             isProfileTarget ? '<b>HỒ SƠ KHÁCH HÀNG — TỪ LỄ TÂN</b>' : '<b>PHIẾU BÀN GIAO KHÁCH — CHỜ TƯ VẤN</b>',
@@ -480,7 +489,10 @@ export function registerCustomerPipelineRoutes({
                 [recordId]
             );
             const cur = curRes.rows[0];
-            if (!cur) return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu Lễ tân.' });
+            if (!cur) {
+                for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
+                return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu Lễ tân.' });
+            }
 
             const bill = Math.max(0, Number(b.bill_amount) || 0);
             const paid = Math.max(0, Number(b.paid_amount) || 0);
@@ -540,6 +552,11 @@ export function registerCustomerPipelineRoutes({
                      approved_by_name = COALESCE($24::text, approved_by_name),
                      approved_at = CASE WHEN $23::text = 'APPROVED' THEN COALESCE(approved_at, NOW()) ELSE approved_at END
                  WHERE id = $1
+                   AND pending_edit_payload IS NULL
+                   AND approval_status IS DISTINCT FROM 'REJECTED'
+                   AND (workflow_stage = 'RECEPTION' OR
+                       (workflow_stage = 'HANDOVER' AND COALESCE(bill_amount, 0) = 0 AND COALESCE(paid_amount, 0) = 0
+                        AND $25::text = $26::text AND $25::text <> ''))
                  RETURNING *`,
                 [
                     recordId, b.customer_type || null, tourType,
@@ -552,10 +569,14 @@ export function registerCustomerPipelineRoutes({
                     String(b.warranty || '').trim(), String(b.gift || '').trim(),
                     String(b.debt_due_date || '').trim(), String(b.sales_note || '').trim(),
                     bill, paid, debt, JSON.stringify(paymentBreakdown), JSON.stringify(revenueSplits),
-                    nextApprovalStatus, autoApproverName
+                    nextApprovalStatus, autoApproverName, String(b.chat_id || ''), String(cur.sync_routing?.approval_group_id || '')
                 ]
             );
             const updated = upd.rows[0];
+            if (!updated) {
+                for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
+                return res.status(409).json({ success: false, message: 'Phiếu đã được xử lý. Hãy mở lại danh sách hoặc chọn Sửa / Xóa bàn giao.' });
+            }
             const routing = cur.sync_routing || {};
             const expectedGroupIds = routing.enabled
                 ? Array.from(new Set([
@@ -663,7 +684,7 @@ export function registerCustomerPipelineRoutes({
                          WHEN COALESCE(sales_note, '') = '' THEN $2
                          ELSE sales_note || ' | ' || $2
                      END
-                 WHERE id = $1
+                 WHERE id = $1 AND workflow_stage = 'RECEPTION' AND pending_edit_payload IS NULL
                  RETURNING id, customer_name, phone`,
                 [recordId, noteSuffix]
             );

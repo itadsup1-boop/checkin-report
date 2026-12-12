@@ -42,6 +42,7 @@ export async function fetchGroupFormConfig(chatId) {
                 members: Array.isArray(data.members) ? data.members : [],
                 isReceptionGroup: Boolean(data.is_reception_group),
                 isHandoverGroup: Boolean(data.is_handover_group),
+                handoverReview: Boolean(data.handover_review),
                 isProfileGroup: Boolean(data.is_profile_group),
                 groupMode: data.group_mode || (data.is_reception_group ? 'reception' : (data.is_profile_group ? 'profile' : 'approval')),
                 salesAutoApprove: data.sales_auto_approve !== false

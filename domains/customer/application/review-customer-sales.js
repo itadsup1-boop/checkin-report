@@ -128,7 +128,7 @@ export function createReviewCustomerSales({ salesRepository, salesSheet }) {
 
     async function rejectEdit({ recordId }) {
         const existing = await salesRepository.findRecordForApproval(recordId);
-        if (!existing || !existing.pending_edit_payload) {
+        if (!existing || !existing.pending_edit_payload || existing.pending_edit_payload.handoverKey) {
             return { ok: false, message: 'Yêu cầu sửa đã được xử lý trước đó.' };
         }
         await salesRepository.clearPendingEdit(recordId);

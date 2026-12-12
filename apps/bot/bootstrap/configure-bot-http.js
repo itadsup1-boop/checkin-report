@@ -1,4 +1,5 @@
 import express from 'express';
+import { HANDOVER_CHAT } from '../../../domains/customer/domain/handover-group.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { createAdminAuth } from '../../api/admin-auth.js';
@@ -253,6 +254,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                 members: memRes.rows || [],
                 is_reception_group: isReceptionGroup,
                 is_handover_group: isHandoverGroup,
+                handover_review: chatId === HANDOVER_CHAT,
                 is_profile_group: isProfileGroup,
                 group_mode: groupMode,
                 sales_auto_approve: salesAutoApprove
@@ -361,6 +363,9 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
 
     botApp.post('/api/customer/request-edit/:id', authenticateTelegramMiniApp, async (req, res) => {
         try {
+            if (String(req.query.chat_id || req.body.chat_id) === HANDOVER_CHAT) {
+                return res.status(409).json({ success: false, message: 'Mở lại Sửa / Xóa bàn giao để gửi duyệt tại nhóm 11.' });
+            }
             const recordId = req.params.id;
             const body = req.body || {};
             const editorName = String(body.telegram_name || body.consultant || 'Nhân viên').trim();
@@ -375,6 +380,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
             );
             const cur = curRes.rows[0];
             if (!cur) return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu xét duyệt cần sửa.' });
+            if (cur.pending_edit_payload?.handoverKey) return res.status(409).json({ success: false, message: 'Phiếu đang chờ nhóm 11 duyệt.' });
 
             const targetGroupId = String(
                 cur.sync_routing?.approval_group_id
@@ -573,6 +579,9 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
 
     botApp.post('/api/customer/delete-record/:id', authenticateTelegramMiniApp, async (req, res) => {
         try {
+            if (String(req.query.chat_id || req.body.chat_id) === HANDOVER_CHAT) {
+                return res.status(409).json({ success: false, message: 'Mở lại Sửa / Xóa bàn giao để gửi duyệt tại nhóm 11.' });
+            }
             const recordId = req.params.id;
             const body = req.body || {};
             const actorName = String(body.telegram_name || 'Quản trị viên').trim();
@@ -591,6 +600,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
             if (!cur || (cur.approval_status === 'REJECTED' && cur.workflow_stage === 'DELETED')) {
                 return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu xét duyệt hoặc phiếu đã bị xóa trước đó.' });
             }
+            if (cur.pending_edit_payload?.handoverKey) return res.status(409).json({ success: false, message: 'Phiếu đang chờ nhóm 11 duyệt.' });
 
             const targetGroupId = String(
                 cur.sync_routing?.approval_group_id

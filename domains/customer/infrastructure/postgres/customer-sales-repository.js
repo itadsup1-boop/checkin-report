@@ -111,7 +111,7 @@ export function createCustomerSalesRepository({ pool }) {
 
     async function applyPendingEdit(recordId, { approverTelegramId, approverName }) {
         const cur = await findRecordForApproval(recordId);
-        if (!cur || !cur.pending_edit_payload) return null;
+        if (!cur || !cur.pending_edit_payload || cur.pending_edit_payload.handoverKey) return null;
         const p = cur.pending_edit_payload;
         const bill = Number(p.bill_amount ?? cur.bill_amount) || 0;
         const paid = Number(p.paid_amount ?? cur.paid_amount) || 0;
@@ -144,7 +144,7 @@ export function createCustomerSalesRepository({ pool }) {
                  pending_edit_payload = NULL,
                  pending_edit_by = NULL,
                  pending_edit_at = NULL
-             WHERE id = $1
+             WHERE id = $1 AND pending_edit_payload->>'handoverKey' IS NULL
              RETURNING *`,
             [
                 recordId, p.customer_type || null, p.tour_type || null, p.customer_name || null,
@@ -161,7 +161,7 @@ export function createCustomerSalesRepository({ pool }) {
 
     async function clearPendingEdit(recordId) {
         await pool.query(
-            'UPDATE public.customer_records SET pending_edit_payload = NULL, pending_edit_by = NULL, pending_edit_at = NULL WHERE id = $1',
+            "UPDATE public.customer_records SET pending_edit_payload = NULL, pending_edit_by = NULL, pending_edit_at = NULL WHERE id = $1 AND pending_edit_payload->>'handoverKey' IS NULL",
             [recordId]
         );
     }

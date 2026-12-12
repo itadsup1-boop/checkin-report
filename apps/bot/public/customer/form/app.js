@@ -29,7 +29,7 @@ function showError(message) {
     );
 }
 
-async function start() {
+async function start(mode) {
     initTelegram();
 
     const { chatId, action } = getAuthParams();
@@ -39,7 +39,7 @@ async function start() {
         return;
     }
 
-    const { form: formConfig, members, isReceptionGroup, isHandoverGroup, isProfileGroup, salesAutoApprove } = await fetchGroupFormConfig(chatId);
+    const { form: formConfig, members, isReceptionGroup, isHandoverGroup, isProfileGroup, salesAutoApprove, handoverReview } = await fetchGroupFormConfig(chatId);
     const requireCustomerMedia = Boolean(formConfig?.require_invoice_media || isHandoverGroup || isProfileGroup);
     const showMediaAtTop = Boolean(isHandoverGroup || isProfileGroup);
     let recentRecords = [];
@@ -51,8 +51,9 @@ async function start() {
     let activeMode = isReceptionGroup ? 'reception' : 'handover'; // 'handover' | 'reception'
     const isScanEntry = action === 'customerscan'
         || new URLSearchParams(window.location.search).get('action') === 'customerscan';
-    const isEditEntry = action === 'customeredit'
-        || new URLSearchParams(window.location.search).get('action') === 'customeredit';
+    const isEditEntry = mode ? mode === 'edit' : (action === 'customeredit'
+        || new URLSearchParams(window.location.search).get('action') === 'customeredit');
+    const reviewing = handoverReview && isEditEntry;
     const isDeleteEntry = action === 'customerdelete'
         || new URLSearchParams(window.location.search).get('action') === 'customerdelete';
     const currentTgId = getTelegramUserId();
@@ -64,15 +65,30 @@ async function start() {
         if (q) qs.set('q', q);
         return `/api/customer/recent-records?${qs.toString()}`;
     };
-    try {
+    async function handoverRequest(kind, fields = {}) {
+        const { ts, sig } = getAuthParams();
+        const record = recentRecords.find(r => r.id === editingRecordId);
+        const res = await fetch('/api/customer/handover-review/' + kind, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-telegram-init-data': getInitData() },
+            body: JSON.stringify({ ...fields, chat_id: chatId, action, ts, sig, id: editingRecordId, revision: record?.revision })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.message || 'Không tải được phiếu bàn giao.');
+        return data;
+    }
+    if (reviewing) {
+        recentRecords = (await handoverRequest('list')).records;
+    } else {
         const [rr, rq] = await Promise.all([
-            fetch(buildRecentUrl()).then(r => r.json()).catch(() => null),
+            handoverReview ? null : fetch(buildRecentUrl()).then(r => r.json()).catch(() => null),
             fetch(`/api/customer/reception-queue?chat_id=${encodeURIComponent(chatId)}`).then(r => r.json()).catch(() => null)
         ]);
         if (rr?.success && Array.isArray(rr.records)) recentRecords = rr.records;
         if (rr?.can_delete === true) canDeleteRecords = true;
+        if (handoverReview && !rq?.success) throw new Error('Chưa tải được danh sách lễ tân. Vui lòng mở lại form.');
         if (rq?.success && Array.isArray(rq.records)) receptionQueue = rq.records;
-    } catch { /* ignore */ }
+    }
     const requireInvoiceMedia = Boolean(formConfig?.require_invoice_media);
     const customFieldDefs = (formConfig?.fields || []).filter(f => f.visible !== false && String(f.key || '').startsWith('custom_'));
     const customInputs = new Map();
@@ -346,7 +362,7 @@ async function start() {
                         selectedReceptionId = null;
                         editingRecordId = null;
                         if (rqSelect) rqSelect.value = '';
-                        if (!isProfileGroup) submitButton.textContent = 'GỬI BÁO CÁO XÉT DUYỆT';
+                        if (!isProfileGroup) submitButton.textContent = handoverReview ? 'Bàn giao khách mới' : 'GỬI BÁO CÁO XÉT DUYỆT';
                         applyCustomerRecordToForm(rec, {
                             forceCustomerType: rec.is_today ? (rec.customer_type || 'NEW') : 'OLD',
                             preserveTypedPhone
@@ -369,7 +385,7 @@ async function start() {
     if (!isReceptionGroup) {
         if (receptionQueue.length > 0) {
             rqSelect = h('select', { class: 'form-control' },
-                h('option', { value: '' }, `— Chọn khách Lễ tân vừa tiếp nhận (${receptionQueue.length} khách) —`),
+                h('option', { value: '' }, handoverReview ? 'Nhập khách mới ngoài danh sách' : `— Chọn khách Lễ tân vừa tiếp nhận (${receptionQueue.length} khách) —`),
                 ...receptionQueue.map(rec => h('option', { value: rec.id },
                     `${rec.customer_name} · ${rec.phone || 'Chưa có SĐT'}${rec.consultant ? ` (TV: ${rec.consultant})` : ''}`
                 ))
@@ -378,7 +394,8 @@ async function start() {
                 selectedReceptionId = rqSelect.value || null;
                 const rec = receptionQueue.find(r => r.id === selectedReceptionId);
                 if (!rec) {
-                    if (!isProfileGroup) submitButton.textContent = 'GỬI BÁO CÁO XÉT DUYỆT';
+                    if (handoverReview) applyCustomerRecordToForm({ customer_type: 'NEW' });
+                    if (!isProfileGroup) submitButton.textContent = handoverReview ? 'Bàn giao khách mới' : 'GỬI BÁO CÁO XÉT DUYỆT';
                     applyMissingOnlyVisibility(null);
                     return;
                 }
@@ -440,7 +457,7 @@ async function start() {
     }
 
     // Tra cứu tự động khi gõ trực tiếp vào ô Số ĐT * ở mục Thông tin khách hàng
-    if (!isReceptionGroup && info.inputs?.phone) {
+    if (!isReceptionGroup && !reviewing && info.inputs?.phone) {
         const phoneWrap = info.inputs.phone.closest?.('.form-group') || info.inputs.phone.parentElement;
         const phoneSuggestBox = h('div', {
             style: { display: 'none', flexDirection: 'column', gap: '6px', marginTop: '6px' }
@@ -491,16 +508,21 @@ async function start() {
 
     const submitButton = h('button', {
         class: 'btn btn-primary', type: 'submit'
-    }, 'GỬI BÁO CÁO XÉT DUYỆT');
+    }, handoverReview ? 'Bàn giao khách mới' : 'GỬI BÁO CÁO XÉT DUYỆT');
 
     // Tự động chọn & điền sẵn khách Lễ tân vừa tiếp nhận gần nhất (chỉ khi KHÔNG mở bằng nút Sửa / Xóa xét duyệt)
-    if (!isReceptionGroup && !isEditEntry && !isDeleteEntry && rqSelect && receptionQueue.length > 0) {
-        rqSelect.value = receptionQueue[0].id;
+    const launchPayload = globalThis.Telegram?.WebApp?.initDataUnsafe?.start_param || new URLSearchParams(location.search).get('payload') || '';
+    const linkedId = handoverReview && !mode && !reviewing ? launchPayload.split('_')[4] : null;
+    if (linkedId && !receptionQueue.some(r => r.id === linkedId)) {
+        alert.show('Phiếu này đã xử lý hoặc không còn trong danh sách. Hãy kiểm tra trong Sửa / Xóa bàn giao.');
+        submitButton.disabled = true;
+    } else if (!isReceptionGroup && !isEditEntry && !isDeleteEntry && rqSelect && receptionQueue.length > 0) {
+        rqSelect.value = linkedId || receptionQueue[0].id;
         rqSelect.dispatchEvent(new Event('change'));
     }
 
     const editSearchInput = textInput({
-        placeholder: isDeleteEntry
+        placeholder: reviewing ? 'Tìm phiếu bàn giao theo tên hoặc SĐT' : isDeleteEntry
             ? 'Gõ tên khách hoặc SĐT để tìm phiếu xét duyệt cần xóa...'
             : 'Gõ tên khách hoặc SĐT để tìm phiếu xét duyệt của bạn...',
         inputMode: 'search'
@@ -509,12 +531,15 @@ async function start() {
     const populateEditSelect = (list = [], keepSelectedId = '') => {
         replaceChildren(
             editSelect,
-            h('option', { value: '' }, (isEditEntry || isDeleteEntry)
+            h('option', { value: '' }, reviewing
+                ? (list.length ? 'Chọn phiếu bàn giao' : 'Không tìm thấy phiếu bàn giao')
+                : (isEditEntry || isDeleteEntry)
                 ? (list.length > 0
                     ? `— Chọn phiếu xét duyệt (${list.length}) —`
                     : '— Không tìm thấy phiếu xét duyệt phù hợp —')
                 : '➕ Tạo báo cáo xét duyệt mới'),
-            ...list.map(rec => h('option', { value: rec.id },
+            ...list.map(rec => h('option', { value: rec.id, disabled: reviewing && rec.pending },
+                reviewing && rec.pending ? '[Chờ duyệt] ' : '',
                 `${isDeleteEntry ? 'Xóa' : 'Sửa'}: ${String(rec.record_date || '').slice(5, 10)} · ${rec.customer_name}${rec.phone ? ` (${rec.phone})` : ''} · ${(Number(rec.paid_amount) || 0).toLocaleString('vi-VN')}đ`
             ))
         );
@@ -528,18 +553,23 @@ async function start() {
     editSearchInput.addEventListener('input', () => {
         clearTimeout(editSearchTimer);
         const q = editSearchInput.value.trim();
+        if (reviewing) {
+            editSelect.value = '';
+            editSelect.dispatchEvent(new Event('change'));
+            populateEditSelect([]);
+        }
         editSearchTimer = setTimeout(async () => {
             try {
-                const res = await fetch(buildRecentUrl(q));
-                const data = await res.json();
+                const data = reviewing ? await handoverRequest('list', { q }) : await (await fetch(buildRecentUrl(q))).json();
+                if (editSearchInput.value.trim() !== q) return;
                 if (!data?.success || !Array.isArray(data.records)) return;
                 recentRecords = data.records;
                 populateEditSelect(recentRecords, editingRecordId || '');
-                if (q && recentRecords.length === 1) {
+                if (q && recentRecords.length === 1 && !recentRecords[0].pending) {
                     editSelect.value = recentRecords[0].id;
                     editSelect.dispatchEvent(new Event('change'));
                 }
-            } catch { /* ignore */ }
+            } catch (error) { if (reviewing) alert.show(error.message); }
         }, 280);
     });
 
@@ -575,7 +605,7 @@ async function start() {
         }
     },
         h('div', { style: { fontSize: '12px', fontWeight: '700', color: '#fca5a5', marginBottom: '6px' } },
-            canDeleteRecords
+            reviewing ? 'Gửi yêu cầu xóa bàn giao cho quản trị viên hoặc chủ nhóm 11 duyệt?' : canDeleteRecords
                 ? 'Xác nhận xóa phiếu xét duyệt này? (Gỡ khỏi báo cáo & Google Sheet, có lưu lịch sử)'
                 : 'Gửi yêu cầu xóa phiếu xét duyệt này? (Cần Admin phê duyệt trên nhóm Telegram mới xóa)'),
         deleteReasonInput,
@@ -594,7 +624,7 @@ async function start() {
         onClick: () => {
             deleteConfirmBox.style.display = deleteConfirmBox.style.display === 'block' ? 'none' : 'block';
         }
-    }, 'Xóa xét duyệt');
+    }, reviewing ? 'Yêu cầu xóa' : 'Xóa xét duyệt');
     cancelDeleteBtn.addEventListener('click', () => {
         deleteConfirmBox.style.display = 'none';
     });
@@ -605,6 +635,11 @@ async function start() {
         submitButton.disabled = true;
         overlay.show();
         try {
+            if (reviewing) {
+                const data = await handoverRequest('delete', { reason: deleteReasonInput.value.trim() });
+                replaceChildren(mount, successScreen({ title: 'Đã gửi yêu cầu xóa', description: data.message, onClose: closeApp }));
+                return;
+            }
             const { chatId: cid, ts, sig, action: authAction } = getAuthParams();
             const initData = getInitData();
             const headers = { 'Content-Type': 'application/json' };
@@ -654,12 +689,22 @@ async function start() {
             if (rqSelect) rqSelect.value = '';
         }
         syncDeleteBtnVisibility();
-        submitButton.textContent = editingRecordId
+        if (reviewing) submitButton.disabled = !editingRecordId;
+        submitButton.textContent = reviewing ? 'Gửi yêu cầu sửa' : editingRecordId
             ? 'Cập nhật xét duyệt'
             : 'GỬI BÁO CÁO XÉT DUYỆT';
         submitButton.style.flex = editingRecordId ? '1.15' : '1';
         const rec = recentRecords.find(r => r.id === editingRecordId);
+        if (reviewing) {
+            for (const node of [info.node, money.node, salesSplit.node, customCardNode]) {
+                if (node) node.hidden = !rec;
+            }
+        }
         if (!rec) return;
+        if (reviewing) {
+            setControlValue(info.inputs.address, rec.address || '');
+            for (const item of customInputs.values()) item.input.value = rec.custom_fields?.[item.label] || '';
+        }
         setControlValue(info.inputs.consultant, rec.consultant || '');
         setControlValue(info.inputs.customerType, rec.customer_type || 'NEW');
         setControlValue(info.inputs.customerName, rec.customer_name || '');
@@ -679,13 +724,15 @@ async function start() {
             salesSplit.setValues(rec);
         }
     });
-    if ((isEditEntry || isDeleteEntry) && recentRecords.length > 0) {
+    if (reviewing) {
+        editSelect.dispatchEvent(new Event('change'));
+    } else if ((isEditEntry || isDeleteEntry) && recentRecords.length > 0) {
         editSelect.value = recentRecords[0].id;
         editSelect.dispatchEvent(new Event('change'));
     }
     const editModeCard = (isEditEntry || isDeleteEntry || recentRecords.length > 0)
         ? card(
-            sectionTitle(isDeleteEntry
+            sectionTitle(reviewing ? 'Sửa / Xóa bàn giao' : isDeleteEntry
                 ? (canDeleteRecords ? 'Xóa xét duyệt (Admin)' : 'Yêu cầu xóa xét duyệt (Chờ Admin phê duyệt)')
                 : 'Sửa xét duyệt (chọn khách hoặc tìm theo SĐT)'),
             field({
@@ -693,7 +740,7 @@ async function start() {
                 input: editSearchInput
             }),
             field({
-                label: isDeleteEntry
+                label: reviewing ? 'Chọn phiếu đã bàn giao. Quản trị viên hoặc chủ nhóm 11 sẽ duyệt yêu cầu.' : isDeleteEntry
                     ? (canDeleteRecords
                         ? 'Chọn phiếu xét duyệt cần xóa — hệ thống gỡ khỏi báo cáo, xóa dòng Google Sheet & lưu lịch sử'
                         : 'Chọn phiếu xét duyệt của bạn cần xóa — yêu cầu sẽ gửi lên nhóm chờ Admin phê duyệt')
@@ -710,6 +757,7 @@ async function start() {
     async function submit(event) {
         event.preventDefault();
         if (submitButton.disabled) return;
+        if (reviewing && !editingRecordId) return;
         alert.hide();
 
         if (activeMode === 'reception') {
@@ -815,6 +863,11 @@ async function start() {
         overlay.show();
         try {
             if (editingRecordId) {
+                if (reviewing) {
+                    const data = await handoverRequest('edit', fields);
+                    replaceChildren(mount, successScreen({ title: 'Đã gửi yêu cầu sửa', description: data.message, onClose: closeApp }));
+                    return;
+                }
                 const { chatId: cid, ts, sig, action: authAction } = getAuthParams();
                 const initData = getInitData();
                 const headers = { 'Content-Type': 'application/json' };
@@ -896,11 +949,11 @@ async function start() {
         replaceChildren(mount, successScreen({ description, onClose: () => closeApp() }));
     }
 
-    const headerTitle = isReceptionGroup
+    const headerTitle = handoverReview ? 'BÀN GIAO KHÁCH NỘI KHOA' : isReceptionGroup
         ? (formConfig?.form_name || 'TIẾP NHẬN THÔNG TIN KHÁCH HÀNG')
         : (isProfileGroup ? 'HỒ SƠ KHÁCH HÀNG' : (formConfig?.form_name || 'FORM BÁO CÁO XÉT DUYỆT'));
     document.title = headerTitle;
-    const headerSub = isReceptionGroup
+    const headerSub = handoverReview ? 'Ngày ' + todayLabel() : isReceptionGroup
         ? `Ngày ${todayLabel()} · Nhập Form hoặc chụp phiếu giấy để đồng bộ dữ liệu tổng`
         : (isProfileGroup
             ? `Ngày ${todayLabel()} · Thông tin KH · Ảnh/Video · Bác sĩ · Bảo hành`
@@ -908,9 +961,9 @@ async function start() {
 
     const handoverWrap = h('div', { style: { display: isReceptionGroup ? 'none' : '' } },
         ...((isEditEntry || isDeleteEntry) && !isProfileGroup && editModeCard ? [editModeCard] : []),
-        ...(!isDeleteEntry && showMediaAtTop ? [media.node, ocrBar] : []),
+        ...(!isDeleteEntry && !reviewing && showMediaAtTop ? [media.node, ocrBar] : []),
         ...(receptionPickCard && !isEditEntry && !isDeleteEntry ? [receptionPickCard] : []),
-        ...(!isEditEntry && !isDeleteEntry && !isProfileGroup && editModeCard ? [editModeCard] : []),
+        ...(!handoverReview && !isEditEntry && !isDeleteEntry && !isProfileGroup && editModeCard ? [editModeCard] : []),
         ...(!isDeleteEntry ? [
             info.node,
             ...(isProfileGroup
@@ -1057,6 +1110,18 @@ async function start() {
             h('div', { class: 'header__title' }, headerTitle),
             h('div', { class: 'header__date' }, headerSub)
         ),
+        handoverReview ? h('div', { class: 'form-grid-2' },
+            ...['new', 'edit'].map(tab => {
+                const selected = reviewing === (tab === 'edit');
+                return h('button', {
+                    type: 'button', class: selected ? 'btn btn-primary' : 'btn-attach',
+                    'aria-pressed': String(selected),
+                    onClick: () => {
+                        if (!selected) start(tab).catch(error => alert.show(error.message));
+                    }
+                }, tab === 'new' ? 'Bàn giao khách mới' : 'Sửa / Xóa bàn giao');
+            })
+        ) : null,
         ...(showOcrStandalone ? [ocrBar] : []),
         ...(manualFallbackWrap ? [manualFallbackWrap] : []),
         alert.node,
