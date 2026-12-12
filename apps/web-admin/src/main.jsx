@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import './styles/index.css'
 import App from './app/App.jsx'
+import AppUpdate from './app/AppUpdate.jsx'
 
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
   navigator.serviceWorker.register('/kpi-worker.js', { updateViaCache: 'none' })
@@ -16,6 +17,7 @@ createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>
       <App />
+      {import.meta.env.PROD && <AppUpdate />}
     </BrowserRouter>
   </StrictMode>,
 )

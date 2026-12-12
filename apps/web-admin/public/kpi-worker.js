@@ -4,7 +4,7 @@ self.addEventListener('fetch', event => {
   if (request.mode !== 'navigate' || request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin || /^\/(api|mini-app)(\/|$)/.test(url.pathname)) return;
-  event.respondWith(fetch(request).catch(() => new Response(
+  event.respondWith(fetch(request, { cache: 'no-store' }).catch(() => new Response(
     `<!doctype html><html lang="vi"><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>ADSUP Agency</title>

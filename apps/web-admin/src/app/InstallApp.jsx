@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Download, Send } from 'lucide-react';
+import { Download, RefreshCw, Send } from 'lucide-react';
 
 let installPrompt;
 window.addEventListener('beforeinstallprompt', event => {
@@ -56,6 +56,11 @@ export default function InstallApp({ dark = false }) {
           href="https://t.me/baocao_kpi_adsup_bot" target="_blank" rel="noopener noreferrer">
           <Send size={16} /> Mở bot KPI
         </a>
+        {import.meta.env.PROD && <button type="button"
+          onClick={() => window.dispatchEvent(new Event('kpi-check-update'))}
+          className="inline-flex items-center gap-1.5 py-2 hover:underline">
+          <RefreshCw size={15} /> Kiểm tra cập nhật
+        </button>}
       </div>
       {help && !installed && <p role="status" className="mt-1 text-sm font-normal leading-5">{instructions}</p>}
     </div>
