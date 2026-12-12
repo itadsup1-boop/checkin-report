@@ -203,6 +203,11 @@ export function createAppointmentRepository({ pool }) {
     }
 
     return {
+        async linkAppointmentRow(id, groupId, row) {
+            await pool.query(`UPDATE customer_appointments SET sheet_row_index = $3
+                WHERE id = $1 AND group_id = $2 AND status = 'ACTIVE' AND sheet_row_index IS NULL`,
+            [id, groupId, row]);
+        },
         SCHEDULE_NOTIFY_ROLES,
         findByDate, searchByPhone, findById, findGroupIdOf, findOwnerOf, findOverlap, findActiveByPhoneToday,
         findEmployee, findGroupRole,

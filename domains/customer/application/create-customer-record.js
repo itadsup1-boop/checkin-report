@@ -230,6 +230,7 @@ export function createCustomerRecordUseCase({
                             }).catch(() => null);
                         }
                         const salesPayload = {
+                            id: recordId,
                             record_date: recordDate,
                             group_name: groupRecord.group_name,
                             customer_name: form.customer_name,

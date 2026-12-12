@@ -144,7 +144,9 @@ export function createBookAppointmentService({ repository, notifier, getGroupRol
                         'Thu Tiền': form.revenue || '',
                         'Ảnh Chứng Thực': ''
                     };
-                    sheetSync.writeAppointmentRow(groupId, employeeName, rowData).catch(err => {
+                    sheetSync.writeAppointmentRow(groupId, employeeName, rowData).then(row => {
+                        if (row) return repository.linkAppointmentRow(id, groupId, row);
+                    }).catch(err => {
                         console.error('[Sheet Sync] Lỗi ghi lịch hẹn report lên Sheet:', err.message);
                     });
                 } catch (sheetErr) {

@@ -40,7 +40,8 @@ export function createCustomerSalesRepository({ pool }) {
             `UPDATE public.customer_records
              SET sales_sheet_synced_at = NOW(),
                  sales_sheet_row_number = $2
-             WHERE id = $1`,
+             WHERE id = $1 AND approval_status IS DISTINCT FROM 'REJECTED'
+               AND sales_sheet_row_number IS NULL`,
             [recordId, rowNumber || null]
         );
     }

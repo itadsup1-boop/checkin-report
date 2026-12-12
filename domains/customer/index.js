@@ -19,6 +19,7 @@ import { createGroupReminderRepository } from './infrastructure/postgres/group-r
 import { createCustomerDrive } from './infrastructure/drive/customer-drive.js';
 import { createCustomerSheet } from './infrastructure/google-sheet/customer-sheet.js';
 import { createCustomerSalesSheet } from './infrastructure/google-sheet/sales-sheet.js';
+import { refreshLiveSales } from './infrastructure/google-sheet/live-sales-report.js';
 import { createSalesReconcileSheet } from './infrastructure/google-sheet/sales-reconcile-sheet.js';
 import { createCustomerNotifier } from './infrastructure/telegram/customer-notifier.js';
 import { createCustomerRecordUseCase } from './application/create-customer-record.js';
@@ -68,7 +69,7 @@ export function registerCustomerModule({
         defaultParentFolderId: driveParentFolderId
     });
     const sheet = createCustomerSheet({ getCustomerDocForGroup });
-    const salesSheet = getDocById ? createCustomerSalesSheet({ getDocById }) : null;
+    const salesSheet = getDocById ? createCustomerSalesSheet({ getDocById, pool }) : null;
     const reconcileSheet = getDocById ? createSalesReconcileSheet({ getDocById }) : null;
     const notifier = createCustomerNotifier({ bot });
 
@@ -105,7 +106,7 @@ export function registerCustomerModule({
     });
     registerCustomerDailySummary({ cron, summarizeDailyCustomers, sendEndOfDayReminder });
     registerGroupRemindersCron({ cron, pool, reminderRepository, staffRepository, notifier, reconcileSheet });
-    registerSalesRealtimeSyncCron({ cron, salesRepository, salesSheet });
+    registerSalesRealtimeSyncCron({ cron, salesRepository, salesSheet, refresh: () => refreshLiveSales(pool, getDocById) });
 
     const stopCustomerMediaWorker = collector.start();
 
@@ -122,7 +123,7 @@ export function registerCustomerSalesAdminModule({ app, pool, getDocById }) {
     const staffRepository = createCustomerStaffRepository({ pool });
     const reminderRepository = createGroupReminderRepository({ pool });
     const salesRepository = createCustomerSalesRepository({ pool });
-    const salesSheet = getDocById ? createCustomerSalesSheet({ getDocById }) : null;
+    const salesSheet = getDocById ? createCustomerSalesSheet({ getDocById, pool }) : null;
     const reconcileSheet = getDocById ? createSalesReconcileSheet({ getDocById }) : null;
     const reviewCustomerSales = createReviewCustomerSales({ salesRepository, salesSheet });
     registerCustomerSalesAdminRoutes({ app, formRepository, staffRepository, reviewCustomerSales });

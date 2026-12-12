@@ -26,7 +26,9 @@ import {
 
 const FIRST_DATA_ROW_INDEX = 4; // Dòng 5 (0-indexed)
 
-export function createCustomerSalesSheet({ getDocById }) {
+import { withSalesSyncLock } from '../postgres/sales-sync-lock.js';
+
+export function createCustomerSalesSheet({ getDocById, pool }) {
     const queues = new Map();
 
     function enqueue(spreadsheetId, task) {
@@ -51,7 +53,7 @@ export function createCustomerSalesSheet({ getDocById }) {
             return { synced: false, reason: 'DOC_UNAVAILABLE' };
         }
 
-        return enqueue(spreadsheetId, async () => {
+        const write = async record => {
             await doc.loadInfo();
             let sheet = doc.sheetsByTitle[BOT_DETAIL_SHEET_TITLE] || doc.sheetsByTitle[DETAIL_SHEET_TITLE];
             if (!sheet) {
@@ -134,14 +136,26 @@ export function createCustomerSalesSheet({ getDocById }) {
             // 2. Nếu hồ sơ đã có dòng cũ (trường hợp duyệt SỬA báo cáo) thì ghi đè đúng dòng đó; ngược lại tìm dòng trống đầu tiên
             let targetRow = -1;
             const existingRowNum = Number(record.sales_sheet_row_number || 0);
-            if (existingRowNum >= FIRST_DATA_ROW_INDEX + 1 && existingRowNum <= sheet.rowCount) {
+            const marker = record.id ? 'sales-record:' + record.id : '';
+            await sheet.loadCells({ startRowIndex: FIRST_DATA_ROW_INDEX, endRowIndex: sheet.rowCount, startColumnIndex: 0, endColumnIndex: 4 });
+            for (let r = FIRST_DATA_ROW_INDEX; marker && r < sheet.rowCount; r++) {
+                if (sheet.getCell(r, 0).note?.split('\n').includes(marker)) {
+                    if (targetRow !== -1) throw Error('Trùng mã phiếu trên Sheet');
+                    targetRow = r;
+                }
+            }
+            if (targetRow < 0 && existingRowNum >= FIRST_DATA_ROW_INDEX + 1 && existingRowNum <= sheet.rowCount) {
                 targetRow = existingRowNum - 1;
-            } else {
-                await sheet.loadCells({ startRowIndex: FIRST_DATA_ROW_INDEX, endRowIndex: maxScanRows, startColumnIndex: 0, endColumnIndex: 4 });
+                if (sheet.getCell(targetRow, 0).note?.includes('sales-record:') ||
+                    (String(sheet.getCell(targetRow, 2).value || '').trim() !== String(record.customer_name || '').trim() &&
+                    String(sheet.getCell(targetRow, 3).value || '').trim() !== String(record.phone || '').trim())) {
+                    throw Error('Dòng doanh thu không khớp phiếu, dừng ghi đè');
+                }
+            } else if (targetRow < 0) {
                 for (let r = FIRST_DATA_ROW_INDEX; r < maxScanRows; r++) {
                     const aVal = String(sheet.getCell(r, 0).value ?? '').trim();
                     const cVal = String(sheet.getCell(r, 2).value ?? '').trim();
-                    if (!aVal && !cVal) {
+                    if (!aVal && !cVal && !sheet.getCell(r, 0).note?.includes('sales-record:')) {
                         targetRow = r;
                         break;
                     }
@@ -161,6 +175,8 @@ export function createCustomerSalesSheet({ getDocById }) {
             }
 
             const rn = targetRow + 1;
+            const dateCell = sheet.getCell(targetRow, 0);
+            if (marker && !dateCell.note?.includes(marker)) dateCell.note = [dateCell.note, marker].filter(Boolean).join('\n');
             const setVal = (col, val) => {
                 if (val === '' || val === null || val === undefined) return;
                 sheet.getCell(targetRow, col).value = val;
@@ -219,7 +235,8 @@ export function createCustomerSalesSheet({ getDocById }) {
 
             await sheet.saveUpdatedCells();
             return { synced: true, rowNumber: rn, sheetTitle: sheet.title, splits };
-        });
+        };
+        return enqueue(spreadsheetId, () => pool ? withSalesSyncLock(pool, spreadsheetId, record, write) : write(record));
     }
 
     async function clearSyncedRow(spreadsheetId, rowNumber, expected = null) {
@@ -236,6 +253,8 @@ export function createCustomerSalesSheet({ getDocById }) {
             const endCol = Math.min(sheet.columnCount, 60);
             await sheet.loadCells({ startRowIndex: targetRow, endRowIndex: targetRow + 1, startColumnIndex: 0, endColumnIndex: endCol });
             if (expected) {
+                const owner = sheet.getCell(targetRow, 0).note?.split('\n').find(s => s.startsWith('sales-record:'));
+                if (owner && owner !== 'sales-record:' + expected.id) return { cleared: false, mismatch: true };
                 const name = String(sheet.getCell(targetRow, 2).value || '').trim();
                 const digits = value => String(value || '').replace(/\D/g, '').replace(/^0+/, '');
                 const phone = digits(sheet.getCell(targetRow, 3).value);
@@ -244,6 +263,7 @@ export function createCustomerSalesSheet({ getDocById }) {
             }
             for (let c = 0; c < endCol; c++) {
                 const cell = sheet.getCell(targetRow, c);
+                if (c === 0 && cell.note) cell.note = cell.note.split('\n').filter(s => !s.startsWith('sales-record:')).join('\n');
                 if (!cell.formula) cell.value = null;
             }
             await sheet.saveUpdatedCells();

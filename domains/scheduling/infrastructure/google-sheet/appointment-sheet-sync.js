@@ -19,6 +19,15 @@ const SHEET_HEADERS = [
 ];
 
 
+export function employeeTab(doc, title) {
+    const normalize = value => value.trim().normalize('NFC').toLocaleLowerCase('vi-VN');
+    const exact = doc.sheetsByTitle[title];
+    if (exact) return exact;
+    const matches = (doc.sheetsByIndex || []).filter(s => normalize(s.title) === normalize(title));
+    if (matches.length > 1) throw Error('Có nhiều tab cùng tên nhân viên');
+    return matches[0];
+}
+
 export function createAppointmentSheetSync({ getCustomerDocForGroup, getGroupRole, moment }) {
     /** Nhóm report_tour ghi vào sheet cá nhân có hậu tố " [Tour]" để phân biệt với nhóm report. */
     async function getSheetTarget(groupId, employeeName) {
@@ -75,7 +84,7 @@ export function createAppointmentSheetSync({ getCustomerDocForGroup, getGroupRol
         else await masterSheet.setHeaderRow(SHEET_HEADERS);
         await upsertRow(masterSheet);
 
-        let individualSheet = target.doc.sheetsByTitle[target.sheetName];
+        let individualSheet = employeeTab(target.doc, target.sheetName);
         if (!individualSheet) individualSheet = await target.doc.addSheet({ headerValues: SHEET_HEADERS, title: target.sheetName });
         else await individualSheet.setHeaderRow(SHEET_HEADERS);
         const row = await upsertRow(individualSheet);
@@ -99,7 +108,7 @@ export function createAppointmentSheetSync({ getCustomerDocForGroup, getGroupRol
             'Thời Gian': moment(apt.appointment_time).format('HH:mm DD/MM/YYYY')
         };
 
-        const sheet = target.doc.sheetsByTitle[target.sheetName];
+        const sheet = employeeTab(target.doc, target.sheetName);
         if (sheet) {
             const rows = await sheet.getRows();
             const matchRow = findCustomerSheetRow(rows, matchFields, rowIndex);

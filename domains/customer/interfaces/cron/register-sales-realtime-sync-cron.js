@@ -5,7 +5,7 @@
  *     (`TỔNG HỢP DS (BOT)`, `DS THEO NHÂN VIÊN (BOT)`, `DS THEO DỊCH VỤ (BOT)`) tự cập nhật tức thì.
  */
 
-export function registerSalesRealtimeSyncCron({ cron, salesRepository, salesSheet }) {
+export function registerSalesRealtimeSyncCron({ cron, salesRepository, salesSheet, refresh }) {
     if (!cron || !salesRepository || !salesSheet) return;
     let isRunning = false;
 
@@ -36,6 +36,11 @@ export function registerSalesRealtimeSyncCron({ cron, salesRepository, salesShee
         } catch (err) {
             console.error('[Sales Realtime Scanner] Lỗi quét định kỳ:', err?.message || err);
         } finally {
+            try {
+                if (refresh) await refresh();
+            } catch (err) {
+                console.error('[Sales summary] Không cập nhật được báo cáo', err.code || err.name);
+            }
             isRunning = false;
         }
     }
