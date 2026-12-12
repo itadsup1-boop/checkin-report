@@ -26,6 +26,7 @@ import { createCompletionTab } from './tabs/completion-tab.js';
 import { createTourReportTab } from './tabs/tour-report-tab.js';
 import { createTourEditTab } from './tabs/tour-edit-tab.js';
 import { createTourCheckTab } from './tabs/tour-check-tab.js';
+import { createMonthlyTab } from './tabs/monthly-tab.js';
 
 const TABS = [
     { key: 'check', label: 'Check Lịch' },
@@ -38,7 +39,8 @@ const TABS = [
 const TOUR_TABS = [
     { key: 'tour', label: 'Báo Tour' },
     { key: 'edit_tour', label: 'Sửa Công Tour' },
-    { key: 'check_tour', label: 'Check Công Tour' }
+    { key: 'check_tour', label: 'Check Công Tour' },
+    { key: 'monthly', label: 'Tổng hợp tháng' }
 ];
 
 const params = new URLSearchParams(location.search);
@@ -50,6 +52,7 @@ const getDate = () => dateInput.value;
 
 function wantedTab(payload, isTour) {
     if (isTour || (typeof payload === 'string' && payload.startsWith('tour'))) {
+        if (payload.startsWith('tourmonthly') || params.get('tab') === 'monthly') return 'monthly';
         if (params.get('tab') === 'edit_tour' || payload.startsWith('touredit')) return 'edit_tour';
         if (params.get('tab') === 'check_tour' || payload.startsWith('tourcheck')) return 'check_tour';
         return 'tour';
@@ -96,6 +99,7 @@ function render(role, payload) {
         tabs.tour = createTourReportTab();
         tabs.edit_tour = createTourEditTab();
         tabs.check_tour = createTourCheckTab();
+        tabs.monthly = createMonthlyTab();
     }
 
     const visible = isTour

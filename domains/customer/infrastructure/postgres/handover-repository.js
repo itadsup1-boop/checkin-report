@@ -1,3 +1,14 @@
+import { isHandoverChat } from '../../domain/handover-group.js';
+
+export async function checkHandoverChat(pool, id) {
+    if (isHandoverChat(id)) return true;
+    const result = await pool.query(
+        'SELECT sync_routing FROM public.telegram_groups WHERE telegram_group_id = $1 AND is_active AND NOT is_deleted',
+        [String(id)]
+    );
+    return isHandoverChat(id, result.rows[0]?.sync_routing);
+}
+
 // Phiếu bàn giao có thể vẫn thuộc nhóm lễ tân đã tạo phiếu.
 const scope = `cr.workflow_stage = 'HANDOVER' AND cr.approval_status IS DISTINCT FROM 'REJECTED'
     AND (tg.telegram_group_id = $1 OR (

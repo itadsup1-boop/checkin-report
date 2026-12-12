@@ -8,6 +8,7 @@ import { isTourManagerOrAdmin } from '../telegram/register-tour-edit-approval.js
 
 export function registerTourRoutes({
     botApp,
+    authenticateTelegramMiniApp,
     tourRepository,
     processTourReport,
     moment,
@@ -16,6 +17,30 @@ export function registerTourRoutes({
     escapeHtml = null,
     adminIds = ''
 }) {
+    botApp.get('/api/schedules/tour/monthly', authenticateTelegramMiniApp, async (req, res) => {
+        const { chatId, month } = req.query;
+        if (!chatId || !/^20\d\d-(0[1-9]|1[0-2])$/.test(month)) {
+            return res.status(400).json({ success: false, message: 'Chọn tháng hợp lệ.' });
+        }
+        try {
+            const member = await bot.telegram.getChatMember(chatId, Number(req.verifiedTelegramId));
+            if (!['member', 'administrator', 'creator'].includes(member.status)) {
+                return res.status(403).json({ success: false, message: 'Bạn cần là thành viên nhóm tour.' });
+            }
+            const rows = await tourRepository.monthlyTours(chatId, month);
+            const { ktvs } = await tourRepository.getKtvList(chatId);
+            const aliases = {};
+            for (const name of new Set(rows.flatMap(row => row.ktv_names || []))) {
+                const key = name.trim().toLowerCase();
+                const matched = ktvs.filter(k => k.name.toLowerCase() === key || k.name.toLowerCase().endsWith(' ' + key));
+                if (matched.length === 1 && matched[0].username) aliases[name] = matched[0].username;
+            }
+            res.set('Cache-Control', 'no-store').json({ success: true, rows, aliases });
+        } catch {
+            res.status(503).json({ success: false, message: 'Chưa tải được báo cáo. Hãy thử lại.' });
+        }
+    });
+
     // 1. Gợi ý khách đã đặt lịch trong ngày hôm nay
     botApp.get('/api/schedules/tour/suggestions', async (req, res) => {
         try {

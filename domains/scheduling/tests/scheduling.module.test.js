@@ -75,7 +75,7 @@ function createHarness() {
 }
 function checkPayloadLimit() {}
 
-test('module lịch khách đăng ký đúng 19 endpoint và không chạm database lúc khởi động', () => {
+test('module lịch khách đăng ký đủ endpoint và không chạm database lúc khởi động', () => {
     const harness = createHarness();
 
     assert.deepEqual(
@@ -86,6 +86,7 @@ test('module lịch khách đăng ký đúng 19 endpoint và không chạm datab
             'POST /api/schedules/makeup',
             'GET /api/schedules/makeup/history',
             // Báo tour KTV — phải đứng TRƯỚC '/api/schedules/:id'.
+            'GET /api/schedules/tour/monthly',
             'GET /api/schedules/tour/suggestions',
             'GET /api/schedules/tour/doctors',
             'GET /api/schedules/tour/ktvs',

@@ -181,7 +181,7 @@ export function registerSchedulingModule({
     });
 
     registerTourRoutes({
-        botApp, tourRepository, processTourReport, moment, tourEditRepo, bot, escapeHtml, adminIds
+        botApp, tourRepository, processTourReport, moment, tourEditRepo, bot, escapeHtml, adminIds, authenticateTelegramMiniApp
     });
 
     registerAppointmentRoutes({

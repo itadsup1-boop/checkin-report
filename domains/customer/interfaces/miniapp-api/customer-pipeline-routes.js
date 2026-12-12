@@ -8,7 +8,8 @@
 
 import fs from 'node:fs';
 import crypto from 'node:crypto';
-import { HANDOVER_CHAT } from '../../domain/handover-group.js';
+import { checkHandoverChat } from '../../infrastructure/postgres/handover-repository.js';
+import { isHandoverChat } from '../../domain/handover-group.js';
 import {
     APPROVAL_STATUS,
     parsePaymentBreakdown,
@@ -185,7 +186,7 @@ export function registerCustomerPipelineRoutes({
             const todayVN = new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 10);
 
             const whereParts = [];
-            const params = [];
+            const params = [String(req.query.chat_id || '')];
             if (digits.length >= 3) {
                 params.push(`%${tail}%`);
                 whereParts.push(`regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') LIKE $${params.length}`);
@@ -205,7 +206,13 @@ export function registerCustomerPipelineRoutes({
                         warranty, commitment, gift, sales_note,
                         workflow_stage, approval_status, bill_amount, paid_amount
                  FROM public.customer_records
-                 WHERE (${whereParts.join(' OR ')})
+                 WHERE group_id IN (
+                     SELECT dst.id FROM public.telegram_groups src JOIN public.telegram_groups dst
+                       ON dst.telegram_group_id = src.telegram_group_id OR (
+                         src.sync_routing->>'enabled' = 'true' AND dst.sync_routing->>'enabled' = 'true'
+                         AND dst.sync_routing->>'reception_group_id' = src.sync_routing->>'reception_group_id')
+                     WHERE src.telegram_group_id = $1 AND src.is_active AND NOT src.is_deleted
+                 ) AND (${whereParts.join(' OR ')})
                    AND COALESCE(approval_status, 'PENDING') <> 'REJECTED'
                  ORDER BY record_date DESC, created_at DESC
                  LIMIT 40`,
@@ -285,7 +292,7 @@ export function registerCustomerPipelineRoutes({
             ].filter(Boolean).map(String)));
 
             const isApprovalGroup = String(routing.approval_group_id || '') === chatId;
-            const sourceFilter = chatId === HANDOVER_CHAT
+            const sourceFilter = isHandoverChat(chatId, routing)
                 ? `(tg.telegram_group_id = $1 OR (
                     tg.sync_routing->>'enabled' = 'true'
                     AND tg.sync_routing->>'handover_group_id' = $1
@@ -308,7 +315,7 @@ export function registerCustomerPipelineRoutes({
                    AND cr.record_date >= (CURRENT_DATE - INTERVAL '3 days')
                  ORDER BY cr.created_at DESC
                  LIMIT 30`,
-                [chatId === HANDOVER_CHAT ? chatId : relatedTgIds]
+                [isHandoverChat(chatId, routing) ? chatId : relatedTgIds]
             );
             res.json({
                 success: true,
@@ -343,11 +350,11 @@ export function registerCustomerPipelineRoutes({
                 const dup = await pool.query(
                     `SELECT id, customer_name, workflow_stage
                      FROM public.customer_records
-                     WHERE record_date = $1::date
+                     WHERE record_date = $1::date AND group_id = $3
                        AND regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') LIKE $2
                        AND COALESCE(approval_status, 'PENDING') <> 'REJECTED'
                      LIMIT 1`,
-                    [todayVN, `%${cleanDigits.slice(-7)}`]
+                    [todayVN, `%${cleanDigits.slice(-7)}`, group.id]
                 );
                 if (dup.rowCount > 0) {
                     return res.status(409).json({
@@ -443,7 +450,7 @@ export function registerCustomerPipelineRoutes({
                 for (const targetTg of forwardTargets) {
                     try {
                         const sig = crypto.createHmac('sha256', token).update(`customer:${targetTg}:${ts}`).digest('hex');
-                        const suffix = targetTg === HANDOVER_CHAT ? '_' + rec.id : '';
+                        const suffix = isHandoverChat(targetTg, group.sync_routing) ? '_' + rec.id : '';
                         const targetFormUrl = `https://t.me/${botUsername}/${appShortName}?startapp=customer_${targetTg}_${ts}_${sig}${suffix}`;
                         const isProfileTarget = String(group.sync_routing?.profile_group_id || '') === targetTg;
                         const handoverCard = [
@@ -482,14 +489,15 @@ export function registerCustomerPipelineRoutes({
         try {
             const recordId = req.params.id;
             const b = req.body || {};
-            if (String(b.chat_id) === HANDOVER_CHAT) {
+            const fromHandover = await checkHandoverChat(pool, b.chat_id);
+            if (fromHandover) {
                 let verified = false;
                 if (!Object.keys(req.query).length && ['customer', 'customeredit'].includes(b.action)) {
                     await authenticateTelegramMiniApp(req, res, () => { verified = true; });
                 }
                 if (!verified) {
                     for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
-                    if (!res.headersSent) res.status(403).json({ success: false, message: 'Mở lại form bàn giao từ nhóm 11.' });
+                    if (!res.headersSent) res.status(403).json({ success: false, message: 'Mở lại form bàn giao từ nhóm bàn giao.' });
                     return;
                 }
             }
@@ -506,6 +514,13 @@ export function registerCustomerPipelineRoutes({
                 return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu Lễ tân.' });
             }
 
+            const route = cur.sync_routing || {};
+            if ((fromHandover && route.handover_group_id !== String(b.chat_id)) ||
+                (route.enabled && ![cur.telegram_group_id, route.handover_group_id, route.profile_group_id,
+                    route.approval_group_id].filter(Boolean).includes(String(b.chat_id)))) {
+                for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
+                return res.status(403).json({ success: false, message: 'Phiếu không thuộc nhóm này.' });
+            }
             const bill = Math.max(0, Number(b.bill_amount) || 0);
             const paid = Math.max(0, Number(b.paid_amount) || 0);
             const debt = b.debt_amount !== undefined ? Math.max(0, Number(b.debt_amount) || 0) : Math.max(0, bill - paid);
@@ -529,7 +544,7 @@ export function registerCustomerPipelineRoutes({
                 if (agRes.rows[0]) approvalGroupMeta = agRes.rows[0];
             }
             const hasRevenue = bill > 0 || paid > 0;
-            const autoHandover = String(b.chat_id) === HANDOVER_CHAT && String(cur.sync_routing?.handover_group_id) === HANDOVER_CHAT;
+            const autoHandover = fromHandover && String(cur.sync_routing?.handover_group_id) === String(b.chat_id);
             const isSalesAutoApprove = autoHandover || approvalGroupMeta?.approval_settings?.sales_approval !== 'MANUAL';
             const approveNow = autoHandover || (hasRevenue && isSalesAutoApprove);
             const nextApprovalStatus = approveNow ? APPROVAL_STATUS.APPROVED : APPROVAL_STATUS.PENDING;

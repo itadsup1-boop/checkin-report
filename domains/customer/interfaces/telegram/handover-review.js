@@ -4,7 +4,7 @@ import { parsePaymentBreakdown, parseRevenueSplits, resolveTourType } from '../.
 import { buildCustomerEditDiff } from '../../domain/edit-diff-rules.js';
 import { createHandoverRepository, handoverFields } from '../../infrastructure/postgres/handover-repository.js';
 
-import { HANDOVER_CHAT } from '../../domain/handover-group.js';
+import { checkHandoverChat } from '../../infrastructure/postgres/handover-repository.js';
 const nameOf = user => [user.first_name, user.last_name].filter(Boolean).join(' ') || user.username || String(user.id);
 
 function editFields(cur, body) {
@@ -26,17 +26,18 @@ function editFields(cur, body) {
 }
 
 export function registerHandoverReview({ botApp, bot, pool, authenticateTelegramMiniApp, salesSheet, salesRepository }) {
-    const repo = createHandoverRepository(pool, HANDOVER_CHAT);
     botApp.post('/api/customer/handover-review/:kind', authenticateTelegramMiniApp, async (req, res) => {
         const body = req.body;
         const kind = req.params.kind;
         const fail = (status, message) => res.status(status).json({ success: false, message });
-        if (String(body.chat_id) !== HANDOVER_CHAT || Object.keys(req.query).length ||
+        const chatId = String(body.chat_id);
+        const repo = createHandoverRepository(pool, chatId);
+        if (!await checkHandoverChat(pool, chatId) || Object.keys(req.query).length ||
             !['customer', 'customeredit'].includes(body.action) || !req.verifiedTelegramId) {
             return fail(403, 'Vui lòng mở lại từ nhóm bàn giao.');
         }
         try {
-            const member = await bot.telegram.getChatMember(HANDOVER_CHAT, Number(req.verifiedTelegramId));
+            const member = await bot.telegram.getChatMember(chatId, Number(req.verifiedTelegramId));
             if (!['administrator', 'creator', 'member'].includes(member.status)) return fail(403, 'Bạn cần là thành viên nhóm bàn giao.');
             if (kind === 'list') {
                 const records = await repo.list(String(body.q || '').trim());
@@ -63,7 +64,7 @@ export function registerHandoverReview({ botApp, bot, pool, authenticateTelegram
             }
             const handoverKey = randomBytes(12).toString('base64url');
             const name = nameOf(req.telegramUser);
-            const request = { handoverKey, chatId: HANDOVER_CHAT, kind, fields, changes, reason,
+            const request = { handoverKey, chatId, kind, fields, changes, reason,
                 revision: cur.revision, uid: req.verifiedTelegramId, name };
             const text = [
                 fields ? '✅ ĐÃ CẬP NHẬT BÀN GIAO · TỰ ĐỘNG DUYỆT' : 'YÊU CẦU XÓA BÀN GIAO',
@@ -78,10 +79,10 @@ export function registerHandoverReview({ botApp, bot, pool, authenticateTelegram
                 if (!result?.record) return fail(409, 'Phiếu đã thay đổi hoặc đang chờ xóa. Hãy mở lại danh sách.');
                 const messages = ['Đã lưu và tự động duyệt thay đổi.'];
                 try {
-                    await bot.telegram.sendMessage(HANDOVER_CHAT, text);
-                    messages.push('Đã đăng vào nhóm 11.');
+                    await bot.telegram.sendMessage(chatId, text);
+                    messages.push('Đã đăng vào nhóm bàn giao.');
                 } catch {
-                    messages.push('Chưa đăng được thông báo vào nhóm 11.');
+                    messages.push('Chưa đăng được thông báo vào nhóm bàn giao.');
                 }
                 if (result.sheet && (result.row || fields.bill_amount || fields.paid_amount)) {
                     try {
@@ -96,7 +97,7 @@ export function registerHandoverReview({ botApp, bot, pool, authenticateTelegram
             }
             if (!await repo.reserve(cur.id, request)) return fail(409, 'Phiếu đã thay đổi hoặc có yêu cầu chờ duyệt.');
             try {
-                await bot.telegram.sendMessage(HANDOVER_CHAT, text, { reply_markup: { inline_keyboard: [[
+                await bot.telegram.sendMessage(chatId, text, { reply_markup: { inline_keyboard: [[
                     { text: 'Duyệt xóa', callback_data: 'ho:y:' + cur.id + ':' + handoverKey },
                     { text: 'Từ chối', callback_data: 'ho:n:' + cur.id + ':' + handoverKey }
                 ]] } });
@@ -104,20 +105,22 @@ export function registerHandoverReview({ botApp, bot, pool, authenticateTelegram
                 await repo.cancel(cur.id, handoverKey);
                 return fail(502, 'Chưa gửi được yêu cầu vào nhóm. Hãy thử lại.');
             }
-            return res.json({ success: true, message: 'Đã gửi yêu cầu vào nhóm 11, chờ quản trị viên hoặc chủ nhóm duyệt.' });
+            return res.json({ success: true, message: 'Đã gửi yêu cầu vào nhóm bàn giao, chờ quản trị viên hoặc chủ nhóm duyệt.' });
         } catch (error) {
             console.error('[Handover request]', error.code || error.name);
-            return fail(500, 'Không xử lý được yêu cầu bàn giao. Hãy mở lại từ nhóm 11.');
+            return fail(500, 'Không xử lý được yêu cầu bàn giao. Hãy mở lại từ nhóm bàn giao.');
         }
     });
 
     bot.action(/^ho:([yn]):([a-f0-9-]{36}):([\w-]{16})$/, async ctx => {
         const [, decision, id, key] = ctx.match;
         const notify = message => ctx.answerCbQuery(message, { show_alert: true }).catch(() => {});
-        if (String(ctx.chat?.id) !== HANDOVER_CHAT) return notify('Hãy duyệt tại nhóm 11.');
+        const chatId = String(ctx.chat?.id);
+        const repo = createHandoverRepository(pool, chatId);
+        if (!await checkHandoverChat(pool, chatId)) return notify('Hãy duyệt tại nhóm bàn giao.');
         try {
-            const member = await ctx.telegram.getChatMember(HANDOVER_CHAT, ctx.from.id);
-            if (!['administrator', 'creator'].includes(member.status)) return notify('Chỉ quản trị viên hoặc chủ nhóm 11 được duyệt.');
+            const member = await ctx.telegram.getChatMember(chatId, ctx.from.id);
+            if (!['administrator', 'creator'].includes(member.status)) return notify('Chỉ quản trị viên hoặc chủ nhóm được duyệt.');
             const actor = { id: String(ctx.from.id), name: nameOf(ctx.from) };
             const result = await repo.decide(id, key, decision === 'y', actor);
             if (!result) return notify('Yêu cầu đã được xử lý hoặc hết hiệu lực.');

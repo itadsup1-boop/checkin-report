@@ -69,6 +69,7 @@ body {
   scrollbar-width: none;
 }
 .tabs::-webkit-scrollbar { display: none; }
+.tabs:has([for="radio-monthly"]) { display: grid; grid-template-columns: 1fr 1fr; }
 
 .tab-label {
   flex: 1 0 auto;
@@ -96,6 +97,7 @@ body {
 #radio-makeup:checked~.tabs .tab-label[for="radio-makeup"],
 #radio-tour:checked~.tabs .tab-label[for="radio-tour"],
 #radio-edit_tour:checked~.tabs .tab-label[for="radio-edit_tour"],
+#radio-monthly:checked~.tabs .tab-label[for="radio-monthly"],
 #radio-check_tour:checked~.tabs .tab-label[for="radio-check_tour"] {
   color: #ffffff;
   background: var(--primary);
@@ -114,6 +116,7 @@ body {
 #radio-makeup:checked~#tab-makeup,
 #radio-tour:checked~#tab-tour,
 #radio-edit_tour:checked~#tab-edit_tour,
+#radio-monthly:checked~#tab-monthly,
 #radio-check_tour:checked~#tab-check_tour {
   display: block;
   animation: fadeIn 0.2s ease;
@@ -388,3 +391,16 @@ body {
 .modal-overlay.show {
   display: flex;
 }
+.monthly-tour-row {
+  width: 100%;
+  padding: 12px 0;
+  border: 0;
+  border-top: 1px solid #94a3b840;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: 1.5;
+  text-align: left;
+}
+.monthly-tour-person { display: flex; justify-content: space-between; gap: 12px; cursor: pointer; }
+.monthly-tour-person strong { white-space: nowrap; }

@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { HANDOVER_CHAT } from '../../../domains/customer/domain/handover-group.js';
+import { isHandoverChat } from '../../../domains/customer/domain/handover-group.js';
 import {
     buildGroupRegistrationAudit,
     handleMemberLeftGroup,
@@ -267,6 +267,9 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                                     [
                                         { text: '✏️ Sửa Công Tour', url: toureditUrl },
                                         { text: '📊 Check Công Tour', url: tourcheckUrl }
+                                    ],
+                                    [
+                                        { text: '📅 Tổng hợp báo tour tháng', url: createWebAppUrl('tourmonthly', 'schedule_client.html') }
                                     ]
                                 ]
                             }
@@ -295,7 +298,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                             {
                                 parse_mode: 'HTML',
                                 reply_markup: {
-                                    inline_keyboard: groupId === HANDOVER_CHAT ? [
+                                    inline_keyboard: isHandoverChat(groupId, syncRouting) ? [
                                         [{ text: 'Bàn giao khách mới', url: customerUrl }],
                                         [{ text: 'Sửa / Xóa bàn giao', url: createWebAppUrl('customeredit', 'customer_form.html') }]
                                     ] : [[{ text: 'Bàn Giao Khách Nội Khoa (Form)', url: customerUrl }]]

@@ -130,7 +130,7 @@ async function start(mode) {
     const money = createMoneySection({ members, fieldOptions, fieldDefs });
     const salesSplit = createSalesSplitSection({ members, fieldOptions, fieldDefs });
     const media = createMediaSection({ required: requireCustomerMedia });
-    const reception = createReceptionSection({ members, fieldOptions, fieldDefs });
+    const reception = createReceptionSection({ chatId, members, fieldOptions, fieldDefs });
 
     // Khối chuyên biệt cho nhóm Hồ Sơ Khách Hàng (22. MEDITECH HỒ SƠ KH): CHỈ Bác sĩ + KTV + Bảo hành + Cam kết + Ghi chú (KHÔNG tiền, KHÔNG doanh số!)
     let profileMedicalCard = null;
@@ -425,7 +425,7 @@ async function start(mode) {
             }
             searchTimer = setTimeout(async () => {
                 try {
-                    const res = await fetch(`/api/customer/lookup-phone?q=${encodeURIComponent(q)}`);
+                    const res = await fetch(`/api/customer/lookup-phone?chat_id=${encodeURIComponent(chatId)}&q=${encodeURIComponent(q)}`);
                     const data = await res.json();
                     if (!data?.success) return;
                     renderLookupMatchList(searchResultsBox, data.matches || [], {
@@ -475,7 +475,7 @@ async function start(mode) {
             }
             phoneLookupTimer = setTimeout(async () => {
                 try {
-                    const res = await fetch(`/api/customer/lookup-phone?phone=${encodeURIComponent(digits)}`);
+                    const res = await fetch(`/api/customer/lookup-phone?chat_id=${encodeURIComponent(chatId)}&phone=${encodeURIComponent(digits)}`);
                     const data = await res.json();
                     if (!data?.success || !Array.isArray(data.matches) || data.matches.length === 0) {
                         phoneSuggestBox.style.display = 'none';
@@ -605,7 +605,7 @@ async function start(mode) {
         }
     },
         h('div', { style: { fontSize: '12px', fontWeight: '700', color: '#fca5a5', marginBottom: '6px' } },
-            reviewing ? 'Gửi yêu cầu xóa bàn giao cho quản trị viên hoặc chủ nhóm 11 duyệt?' : canDeleteRecords
+            reviewing ? 'Gửi yêu cầu xóa bàn giao cho quản trị viên hoặc chủ nhóm duyệt?' : canDeleteRecords
                 ? 'Xác nhận xóa phiếu xét duyệt này? (Gỡ khỏi báo cáo & Google Sheet, có lưu lịch sử)'
                 : 'Gửi yêu cầu xóa phiếu xét duyệt này? (Cần Admin phê duyệt trên nhóm Telegram mới xóa)'),
         deleteReasonInput,
@@ -740,7 +740,7 @@ async function start(mode) {
                 input: editSearchInput
             }),
             field({
-                label: reviewing ? 'Sửa sẽ tự duyệt và đăng lên nhóm. Xóa cần quản trị viên hoặc chủ nhóm 11 duyệt.' : isDeleteEntry
+                label: reviewing ? 'Sửa sẽ tự duyệt và đăng lên nhóm. Xóa cần quản trị viên hoặc chủ nhóm duyệt.' : isDeleteEntry
                     ? (canDeleteRecords
                         ? 'Chọn phiếu xét duyệt cần xóa — hệ thống gỡ khỏi báo cáo, xóa dòng Google Sheet & lưu lịch sử'
                         : 'Chọn phiếu xét duyệt của bạn cần xóa — yêu cầu sẽ gửi lên nhóm chờ Admin phê duyệt')

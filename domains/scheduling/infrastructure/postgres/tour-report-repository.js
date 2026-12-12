@@ -4,6 +4,8 @@
  * Tầng infrastructure — tuân thủ kiến trúc tách biệt SQL, giữ dưới 300 dòng.
  */
 
+import { monthlyTours } from './monthly-tour.js';
+
 export function createTourReportRepository({ pool }) {
     /** Thêm một ca báo công tour mới. */
     async function insertTourReport(data) {
@@ -287,6 +289,7 @@ export function createTourReportRepository({ pool }) {
         getKtvList,
         getKtvStats,
         getDailyGroupSummary,
+        monthlyTours: (groupId, month) => monthlyTours(pool, groupId, month),
         markAppointmentCompleted
     };
 }

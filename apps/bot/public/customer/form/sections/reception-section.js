@@ -211,7 +211,7 @@ function mergeUnique(...lists) {
     return out;
 }
 
-export function createReceptionSection({ members = [], fieldOptions = {}, fieldDefs = {} } = {}) {
+export function createReceptionSection({ chatId, members = [], fieldOptions = {}, fieldDefs = {} } = {}) {
     const memberLabels = members.map(m => m.name).filter(Boolean);
     const opts = (key, extra = []) => {
         if (fieldDefs[key]) {
@@ -274,7 +274,7 @@ export function createReceptionSection({ members = [], fieldOptions = {}, fieldD
             return;
         }
         try {
-            const res = await fetch(`/api/customer/lookup-phone?phone=${encodeURIComponent(digits)}`);
+            const res = await fetch(`/api/customer/lookup-phone?chat_id=${encodeURIComponent(chatId)}&phone=${encodeURIComponent(digits)}`);
             const data = await res.json();
             if (!data?.success) return;
             lookupBanner.style.display = 'block';

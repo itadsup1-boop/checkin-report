@@ -25,7 +25,7 @@ import {
 } from '../domain/sales-rules.js';
 import crypto from 'node:crypto';
 import { fanOutCustomerRecord } from './fanout-customer-record.js';
-import { HANDOVER_CHAT } from '../domain/handover-group.js';
+import { isHandoverChat } from '../domain/handover-group.js';
 
 export function createCustomerRecordUseCase({
     repository, staffRepository, salesRepository, salesSheet, bot, pool, drive, sheet, notifier, moment, fs, escapeHtml, initializationJobs
@@ -85,7 +85,7 @@ export function createCustomerRecordUseCase({
             } catch { customFields = {}; }
         }
 
-        const autoHandover = String(tgGroupId) === HANDOVER_CHAT;
+        const autoHandover = isHandoverChat(tgGroupId, groupRecord.sync_routing);
         const recordId = await repository.insertRecord({
             autoHandover,
             groupId: groupRecord.id,

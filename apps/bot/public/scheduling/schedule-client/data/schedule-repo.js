@@ -213,3 +213,11 @@ export function updateTourReport(id, form) {
         updaterKtv: ktvName || storedKtv
     }, 'PUT');
 }
+export async function loadMonthlyTours(month) {
+    const { chatId, action, ts, sig } = getLaunchParams();
+    const data = await request('/api/schedules/tour/monthly?' + query({ chatId, action, ts, sig, month }), {
+        headers: authHeaders(), cache: 'no-store'
+    });
+    if (!data.success) throw new Error(data.message || 'Vui lòng mở lại từ menu nhóm tour.');
+    return data;
+}
