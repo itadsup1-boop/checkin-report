@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import axios from 'axios';
+import InstallApp from '../../app/InstallApp.jsx';
 import { Lock, User, Mail, ArrowRight, CheckCircle2, FileText } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL || '/api';
@@ -397,6 +398,7 @@ export default function LoginScreen({ onLogin }) {
             </button>
           </form>
         )}
+        <InstallApp />
       </div>
     </div>
   );

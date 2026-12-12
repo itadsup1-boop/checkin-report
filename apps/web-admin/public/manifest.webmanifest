@@ -3,6 +3,8 @@
   "short_name": "ADSUP Agency",
   "description": "Hệ thống quản trị nhân sự, kho vận & KPI — ADSUP Agency",
   "start_url": "/dashboard",
+  "id": "/dashboard",
+  "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#1d4ed8",

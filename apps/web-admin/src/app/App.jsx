@@ -28,6 +28,7 @@ import {
   Send
 } from 'lucide-react';
 import LoginScreen from '../features/auth/LoginScreen.jsx';
+import InstallApp from './InstallApp.jsx';
 import StaffManagement from '../features/staff/StaffManagement.jsx';
 import EmployeeDetailPage from '../features/staff/detail/EmployeeDetailPage.jsx';
 import CheckinManagement from '../features/attendance/CheckinManagement.jsx';
@@ -544,6 +545,7 @@ function AdminLayout({
         </nav>
 
         <div className="border-t border-slate-800 p-4 pb-8 md:pb-4 shrink-0 bg-slate-950">
+          <InstallApp dark />
           <button type="button" onClick={onLogout} className="flex w-full items-center justify-center gap-2 rounded-xl border border-rose-500/20 bg-rose-500/10 py-2.5 text-sm font-medium text-rose-400 hover:bg-rose-500/20 active:scale-[0.98] transition">
             <LogOut className="h-4 w-4" />Đăng xuất
           </button>
