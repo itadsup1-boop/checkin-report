@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1.0,maximum-scale=1.0,user-scalable=no,viewport-fit=cover">
+  <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
+  <meta http-equiv="Pragma" content="no-cache">
+  <meta http-equiv="Expires" content="0">
+  <title>Lịch khách</title>
+
+  <!--
+    Shell của Mini App lịch khách (nhân viên).
+
+    Toàn bộ giao diện và logic nằm trong /mini-app/scheduling/schedule-client/
+    dưới dạng ES module, chia theo tầng domain / data / media / ui / tabs, dùng
+    chung hạ tầng ở /mini-app/shared-ui/.
+    File này chỉ nạp phụ thuộc và điểm vào — xem schedule-client/README.md.
+
+    URL này được giữ nguyên để nút "Lịch Khách" của bot, router.html và các đường
+    mở ?tab=edit / ?tab=makeup / ?action=update không phải thay đổi.
+  -->
+
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <!--
+    __ASSET_V__ được timekeep_bot.js thay bằng token phiên bản khi phục vụ file
+    này. Cloudflare ghi đè Cache-Control thành 4 giờ nên phải đổi URL mới ép được
+    client tải lại code mới.
+  -->
+  <!-- Token màu dùng chung cho mọi Mini App; phải nạp TRƯỚC theme của app. -->
+  <link rel="stylesheet" href="/mini-app/_v__ASSET_V__/shared-ui/theme-tokens.css">
+  <link rel="stylesheet" href="/mini-app/_v__ASSET_V__/scheduling/schedule-client/theme.css">
+  <link rel="icon" type="image/jpeg" href="/logo-adsup.jpg" />
+  <link rel="apple-touch-icon" href="/logo-adsup.jpg" />
+  <script src="/adsup-brand.js" defer></script>
+</head>
+<body>
+  <div id="app">
+    <div class="loader">Đang mở màn hình lịch khách…</div>
+  </div>
+
+  <script type="module" src="/mini-app/_v__ASSET_V__/scheduling/schedule-client/app.js"></script>
+
+  <noscript>
+    <div class="loader">Cần bật JavaScript để dùng chức năng lịch khách.</div>
+  </noscript>
+</body>
+</html>

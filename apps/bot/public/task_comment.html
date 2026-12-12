@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Phản hồi nhiệm vụ</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root { color-scheme: light dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px 16px calc(24px + env(safe-area-inset-bottom));
+      min-height: 100vh;
+      background: var(--tg-theme-bg-color, #f4f6f8);
+      color: var(--tg-theme-text-color, #17212b);
+      font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    .card {
+      max-width: 520px;
+      margin: 0 auto;
+      padding: 20px;
+      border-radius: 18px;
+      background: var(--tg-theme-secondary-bg-color, #fff);
+      box-shadow: 0 8px 24px rgb(0 0 0 / 8%);
+    }
+    h1 { margin: 0 0 6px; font-size: 22px; }
+    .hint { margin: 0 0 20px; color: var(--tg-theme-hint-color, #718096); }
+    label { display: block; margin: 16px 0 7px; font-weight: 700; }
+    textarea {
+      width: 100%;
+      border: 1px solid var(--tg-theme-hint-color, #cbd5e0);
+      border-radius: 12px;
+      padding: 12px;
+      background: var(--tg-theme-bg-color, #fff);
+      color: var(--tg-theme-text-color, #17212b);
+      font: inherit;
+      min-height: 130px;
+      resize: vertical;
+    }
+    button {
+      width: 100%;
+      margin-top: 20px;
+      border: 0;
+      border-radius: 12px;
+      padding: 13px 16px;
+      background: var(--tg-theme-button-color, #2481cc);
+      color: var(--tg-theme-button-text-color, #fff);
+      font: inherit;
+      font-weight: 700;
+    }
+    button:disabled { opacity: .6; }
+    .task { margin-top: 14px; font-weight: 700; }
+    .message { margin-top: 14px; padding: 10px 12px; border-radius: 10px; display: none; }
+    .message.error { display: block; background: #fee2e2; color: #991b1b; }
+    .message.success { display: block; background: #dcfce7; color: #166534; }
+  </style>
+  <link rel="icon" type="image/jpeg" href="/logo-adsup.jpg" />
+  <link rel="apple-touch-icon" href="/logo-adsup.jpg" />
+  <script src="/adsup-brand.js" defer></script>
+</head>
+<body>
+  <main class="card">
+    <h1>💬 Phản hồi nhiệm vụ</h1>
+    <p class="hint">Nội dung sẽ được gửi thẳng cho người giao việc.</p>
+    <div id="taskLabel" class="task"></div>
+
+    <label for="comment">Nội dung phản hồi</label>
+    <textarea id="comment" maxlength="1000" placeholder="Ví dụ: Khách xin gọi lại sáng mai, em đang chờ xác nhận..." required></textarea>
+
+    <div id="message" class="message"></div>
+    <button id="submit" type="button">Gửi phản hồi</button>
+  </main>
+
+  <script>
+    const tg = window.Telegram?.WebApp;
+    const params = new URLSearchParams(window.location.search);
+    const startParam = tg?.initDataUnsafe?.start_param || params.get('payload') || params.get('startapp') || '';
+    const taskMatch = /^taskcomment_(\d+)$/.exec(startParam);
+    const displayCode = taskMatch?.[1] || params.get('task') || '';
+    const comment = document.getElementById('comment');
+    const submit = document.getElementById('submit');
+    const message = document.getElementById('message');
+
+    tg?.ready();
+    tg?.expand();
+    document.getElementById('taskLabel').textContent = displayCode ? `Nhiệm vụ #T-${displayCode}` : 'Không xác định được nhiệm vụ';
+    comment.focus();
+
+    function showMessage(text, type) {
+      message.textContent = text;
+      message.className = `message ${type}`;
+    }
+
+    submit.addEventListener('click', async () => {
+      if (!tg?.initData) return showMessage('Vui lòng mở Mini App trực tiếp từ Telegram.', 'error');
+      if (!displayCode) return showMessage('Không xác định được mã nhiệm vụ.', 'error');
+      if (!comment.value.trim()) return showMessage('Vui lòng nhập nội dung phản hồi.', 'error');
+
+      submit.disabled = true;
+      showMessage('Đang gửi phản hồi...', 'success');
+      try {
+        const response = await fetch('/api/task-management/comment', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-telegram-init-data': tg.initData
+          },
+          body: JSON.stringify({
+            displayCode,
+            comment: comment.value.trim()
+          })
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.message || 'Không gửi được phản hồi.');
+        showMessage(result.message, 'success');
+        comment.value = '';
+        setTimeout(() => tg.close?.(), 900);
+      } catch (error) {
+        submit.disabled = false;
+        showMessage(error.message, 'error');
+      }
+    });
+  </script>
+</body>
+</html>

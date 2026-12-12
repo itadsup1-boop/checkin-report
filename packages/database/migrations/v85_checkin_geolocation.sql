@@ -1,0 +1,11 @@
+BEGIN;
+
+ALTER TABLE public.tk_check_ins
+    ADD COLUMN IF NOT EXISTS checkin_latitude DOUBLE PRECISION NULL,
+    ADD COLUMN IF NOT EXISTS checkin_longitude DOUBLE PRECISION NULL,
+    ADD COLUMN IF NOT EXISTS checkin_google_maps_url TEXT NULL,
+    ADD COLUMN IF NOT EXISTS checkout_latitude DOUBLE PRECISION NULL,
+    ADD COLUMN IF NOT EXISTS checkout_longitude DOUBLE PRECISION NULL,
+    ADD COLUMN IF NOT EXISTS checkout_google_maps_url TEXT NULL;
+
+COMMIT;

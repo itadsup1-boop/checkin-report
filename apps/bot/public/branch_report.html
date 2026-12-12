@@ -1,0 +1,926 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Báo Cáo Doanh Số</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        :root {
+            --bg: #f1f5f9;
+            --card: #ffffff;
+            --text: #0f172a;
+            --muted: #64748b;
+            --border: #e2e8f0;
+            --primary: #2563eb;
+            --primary-dark: #1d4ed8;
+            --success: #059669;
+            --warn: #d97706;
+            --danger: #dc2626;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: var(--bg);
+            color: var(--text);
+            padding: 12px;
+            padding-bottom: 92px;
+            -webkit-font-smoothing: antialiased;
+        }
+        .container { max-width: 520px; margin: 0 auto; }
+        .header {
+            background: linear-gradient(135deg, #1d4ed8, #2563eb);
+            color: #fff;
+            border-radius: 16px;
+            padding: 18px 20px;
+            margin-bottom: 14px;
+            box-shadow: 0 6px 18px rgba(37, 99, 235, 0.22);
+        }
+        .header h1 { font-size: 18px; font-weight: 700; margin-bottom: 4px; }
+        .header p { font-size: 13px; opacity: 0.92; }
+        .badge-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+        .badge {
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            font-size: 12px;
+            font-weight: 600;
+            background: rgba(255, 255, 255, 0.18);
+            padding: 4px 10px;
+            border-radius: 999px;
+        }
+        .card {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 16px;
+            margin-bottom: 14px;
+            box-shadow: 0 1px 4px rgba(15, 23, 42, 0.04);
+        }
+        .section-title {
+            font-size: 13px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: var(--muted);
+            margin-bottom: 12px;
+        }
+        .fields-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 8px 10px;
+        }
+        .fields-grid .field { margin-bottom: 0; }
+        .fields-grid .field.full { grid-column: 1 / -1; }
+        .field { margin-bottom: 10px; }
+        .field:last-child { margin-bottom: 0; }
+        .field label {
+            display: block;
+            font-size: 12px;
+            font-weight: 700;
+            color: #334155;
+            margin-bottom: 4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .req { color: var(--danger); margin-left: 2px; }
+        .field input, .field select {
+            width: 100%;
+            height: 40px;
+            padding: 0 10px;
+            border-radius: 10px;
+            border: 1.5px solid var(--border);
+            background: #f8fafc;
+            color: var(--text);
+            font-size: 14px;
+            outline: none;
+            transition: border-color 0.15s, background 0.15s;
+        }
+        .field input:focus, .field select:focus {
+            border-color: var(--primary);
+            background: #fff;
+        }
+        .hint { font-size: 11.5px; color: var(--muted); margin-top: 4px; }
+        .auto-box {
+            display: grid;
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            gap: 6px;
+            user-select: none;
+        }
+        .auto-row {
+            display: flex;
+            flex-direction: column;
+            gap: 2px;
+            padding: 7px 8px;
+            border-radius: 9px;
+            border: 1px solid #e2e8f0;
+            background: #f8fafc;
+            min-width: 0;
+        }
+        .auto-row .k { color: #64748b; font-size: 10.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .auto-row .v { color: #0f172a; font-size: 13px; font-weight: 800; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .auto-row:first-child { background: #eff6ff; border-color: #bfdbfe; }
+        .auto-row:first-child .v { color: #1d4ed8; }
+        .kpi-warn-box {
+            margin-top: 10px;
+            padding: 10px 12px;
+            border-radius: 10px;
+            background: #fef2f2;
+            border: 1px solid #fecaca;
+            color: #991b1b;
+            font-size: 12.5px;
+            line-height: 1.45;
+            font-weight: 600;
+            display: none;
+        }
+        .kpi-warn-box.show { display: block; }
+        .kpi-ok-box {
+            margin-top: 10px;
+            padding: 8px 12px;
+            border-radius: 10px;
+            background: #ecfdf5;
+            border: 1px solid #a7f3d0;
+            color: #065f46;
+            font-size: 12px;
+            font-weight: 600;
+            display: none;
+        }
+        .kpi-ok-box.show { display: block; }
+        .alert {
+            border-radius: 12px;
+            padding: 12px 14px;
+            font-size: 13px;
+            line-height: 1.45;
+            margin-bottom: 14px;
+            display: none;
+        }
+        .alert.show { display: block; }
+        .alert-error { background: #fef2f2; border: 1px solid #fecaca; color: #991b1b; }
+        .alert-warn { background: #fffbeb; border: 1px solid #fde68a; color: #92400e; }
+        .alert-success { background: #ecfdf5; border: 1px solid #a7f3d0; color: #065f46; }
+        .sticky-footer {
+            position: fixed;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            z-index: 50;
+            background: rgba(255, 255, 255, 0.96);
+            backdrop-filter: blur(10px);
+            -webkit-backdrop-filter: blur(10px);
+            border-top: 1px solid var(--border);
+            box-shadow: 0 -6px 20px rgba(15, 23, 42, 0.08);
+            padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+        }
+        .sticky-footer__inner {
+            max-width: 520px;
+            margin: 0 auto;
+        }
+        .btn {
+            width: 100%;
+            height: 44px;
+            border: none;
+            border-radius: 11px;
+            background: var(--primary);
+            color: #fff;
+            font-size: 14.5px;
+            font-weight: 700;
+            cursor: pointer;
+            transition: background 0.15s, opacity 0.15s;
+        }
+        .btn:hover { background: var(--primary-dark); }
+        .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+        .btn-warn { background: var(--warn); margin-top: 8px; }
+        .loading-box {
+            text-align: center;
+            padding: 48px 16px;
+            color: var(--muted);
+            font-size: 14px;
+        }
+        .cust-search-row { display: flex; gap: 6px; margin-bottom: 8px; }
+        .cust-search-row input {
+            flex: 1; height: 38px; padding: 0 11px; border-radius: 9px;
+            border: 1.5px solid var(--border); background: #f8fafc; font-size: 13.5px; outline: none;
+        }
+        .cust-search-row input:focus { border-color: var(--primary); background: #fff; }
+        .cust-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+        .cust-pill {
+            font-size: 11.5px; font-weight: 700; padding: 5px 10px; border-radius: 999px;
+            border: 1px solid var(--border); background: #f8fafc; color: #334155; cursor: pointer;
+        }
+        .cust-pill.on { background: var(--primary); color: #fff; border-color: var(--primary); }
+        .cust-list { max-height: 230px; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; }
+        .cust-item {
+            display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+            border-radius: 10px; border: 1px solid var(--border); background: #f8fafc; cursor: pointer;
+        }
+        .cust-item.checked { border-color: var(--primary); background: #eff6ff; }
+        .cust-chk {
+            width: 20px; height: 20px; flex-shrink: 0; border-radius: 6px;
+            border: 2px solid #cbd5e1; background: #fff; display: inline-flex;
+            align-items: center; justify-content: center; font-size: 12px; font-weight: 800; color: #fff;
+        }
+        .cust-item.checked .cust-chk { background: var(--primary); border-color: var(--primary); }
+        .cust-info { flex: 1; min-width: 0; }
+        .cust-name { font-size: 13px; font-weight: 700; color: #0f172a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .cust-meta { font-size: 11px; color: #64748b; margin-top: 2px; }
+        .cust-amt { font-size: 12.5px; font-weight: 800; color: #059669; text-align: right; white-space: nowrap; }
+        .cust-type-tag {
+            display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 6px;
+            border-radius: 999px; margin-left: 4px;
+        }
+        .cust-type-tag.new { background: #dbeafe; color: #1d4ed8; }
+        .cust-type-tag.old { background: #fef3c7; color: #b45309; }
+        .cust-summary-note { font-size: 11.5px; color: #1d4ed8; font-weight: 600; margin-top: 8px; }
+    </style>
+  <link rel="icon" type="image/jpeg" href="/logo-adsup.jpg" />
+  <link rel="apple-touch-icon" href="/logo-adsup.jpg" />
+  <script src="/adsup-brand.js" defer></script>
+</head>
+<body>
+    <div class="container">
+        <div id="loadingBox" class="loading-box">Đang tải biểu mẫu…</div>
+
+        <div id="mainContent" style="display:none;">
+            <div class="header" style="padding:14px 16px;margin-bottom:10px;">
+                <h1>Báo Cáo Doanh Số</h1>
+                <p id="groupTitle">Đang tải…</p>
+                <div class="badge-row">
+                    <span class="badge" id="dateBadge">--/--/----</span>
+                    <span class="badge" id="deadlineBadge">Hạn: 19:00</span>
+                    <span class="badge" id="statusBadge" style="display:none;">Cập nhật</span>
+                </div>
+            </div>
+
+            <div id="alertError" class="alert alert-error"></div>
+            <div id="alertWarn" class="alert alert-warn"></div>
+            <div id="alertSuccess" class="alert alert-success"></div>
+
+            <form id="reportForm">
+                <div class="card" style="padding:12px 14px;margin-bottom:10px;">
+                    <div class="field">
+                        <label for="staffName">Họ tên <span class="req">*</span></label>
+                        <input id="staffName" type="text" placeholder="Nhập họ và tên" required />
+                    </div>
+                    <div class="field" style="display:none;">
+                        <label for="positionSelect">Vị trí</label>
+                        <select id="positionSelect"></select>
+                    </div>
+                </div>
+
+                <div class="card" id="customerPickerCard" style="padding:12px 14px;margin-bottom:10px;display:none;">
+                    <div class="section-title" style="margin-bottom:8px;">Khách hàng trong 3 ngày (tích chọn để tự động nhảy số)</div>
+                    <div class="cust-search-row">
+                        <input id="custSearchInput" type="text" placeholder="Tìm theo tên khách, SĐT hoặc tên tư vấn…" autocomplete="off" />
+                    </div>
+                    <div class="cust-pills">
+                        <button type="button" id="pillMine" class="cust-pill on">Khách của tôi</button>
+                        <button type="button" id="pillAll" class="cust-pill">Tất cả (3 ngày)</button>
+                        <button type="button" id="pillSelectAll" class="cust-pill">Chọn tất cả</button>
+                        <button type="button" id="pillClearAll" class="cust-pill">Bỏ chọn</button>
+                    </div>
+                    <div id="custListBox" class="cust-list"></div>
+                    <div id="custAutoNote" class="cust-summary-note"></div>
+                </div>
+
+                <div class="card" style="padding:11px 12px;margin-bottom:10px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;">
+                        <div class="section-title" style="margin-bottom:0;">Số liệu hôm nay</div>
+                        <span style="font-size:11px;color:var(--muted);">Nhập nhanh: 500k, 12tr</span>
+                    </div>
+                    <div id="dynamicFields" class="fields-grid"></div>
+                </div>
+
+                <div class="card" id="liveSummaryCard" style="padding:11px 12px;margin-bottom:10px;">
+                    <div class="section-title" id="autoSummaryTitle" style="margin-bottom:8px;">Lũy kế tháng</div>
+                    <div class="auto-box" id="autoSummaryRows"></div>
+                    <div id="kpiWarnBox" class="kpi-warn-box"></div>
+                    <div id="kpiOkBox" class="kpi-ok-box"></div>
+                </div>
+
+                <div class="sticky-footer">
+                    <div class="sticky-footer__inner">
+                        <button type="submit" id="submitBtn" class="btn">Gửi báo cáo</button>
+                        <button type="button" id="confirmWarnBtn" class="btn btn-warn" style="display:none;">
+                            Xác nhận số liệu lệch & Vẫn gửi báo cáo
+                        </button>
+                    </div>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <script>
+        const tg = window.Telegram?.WebApp;
+        if (tg) {
+            tg.ready();
+            tg.expand();
+        }
+
+        const state = {
+            groupId: '',
+            userId: '',
+            reportDate: '',
+            config: null,
+            monthInfo: null,
+            monthlyBeforeTodayTotals: {},
+            monthlyKpiTarget: 0,
+            recentCustomers: [],
+            selectedCustomerIds: new Set(),
+            custFilterMode: 'mine', // 'mine' | 'all'
+            custSearch: '',
+            submitting: false,
+            hasSubmitted: false,
+            lastSubmittedSignature: null
+        };
+
+        function normText(s) {
+            return String(s || '')
+                .normalize('NFD')
+                .replace(/[\u0300-\u036f]/g, '')
+                .replace(/đ/gi, 'd')
+                .toLowerCase()
+                .replace(/\s+/g, ' ')
+                .trim();
+        }
+
+        function escHtml(s) {
+            return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+
+        function staffMatchesCustomer(cust, staffName) {
+            const sn = normText(staffName);
+            if (!sn || sn === '.') return true;
+            const tokens = sn.split(' ').filter(t => t.length >= 2);
+            const cons = normText(cust.consultant);
+            if (cons && (cons.includes(sn) || sn.includes(cons) || (tokens.length > 0 && tokens.some(t => cons.includes(t))))) {
+                return true;
+            }
+            if (Array.isArray(cust.revenue_splits)) {
+                return cust.revenue_splits.some(sp => {
+                    const spn = normText(sp?.name);
+                    return spn && (spn.includes(sn) || sn.includes(spn) || tokens.some(t => spn.includes(t)));
+                });
+            }
+            return false;
+        }
+
+        function getConsultantShareAmount(cust, staffName) {
+            const paid = Number(cust.paid_amount) || 0;
+            if (!Array.isArray(cust.revenue_splits) || cust.revenue_splits.length === 0) return paid;
+            const sn = normText(staffName);
+            if (!sn || sn === '.') return paid;
+            const tokens = sn.split(' ').filter(t => t.length >= 2);
+            const matched = cust.revenue_splits.filter(sp => {
+                const spn = normText(sp?.name);
+                return spn && (spn.includes(sn) || sn.includes(spn) || tokens.some(t => spn.includes(t)));
+            });
+            if (matched.length > 0) {
+                return matched.reduce((sum, sp) => sum + (Number(sp?.amount) || 0), 0);
+            }
+            return paid;
+        }
+
+        function getFilteredCustomers() {
+            const staffName = document.getElementById('staffName')?.value || '';
+            const q = normText(state.custSearch);
+            const digits = state.custSearch.replace(/\D/g, '');
+            return state.recentCustomers.filter(c => {
+                if (state.custFilterMode === 'mine' && !q && !staffMatchesCustomer(c, staffName)) {
+                    return false;
+                }
+                if (q) {
+                    const hay = normText(`${c.customer_name} ${c.phone} ${c.consultant} ${c.service}`);
+                    const phoneDigits = String(c.phone || '').replace(/\D/g, '');
+                    if (!hay.includes(q) && !(digits.length >= 3 && phoneDigits.includes(digits))) {
+                        return false;
+                    }
+                }
+                return true;
+            });
+        }
+
+        function applySelectedCustomersToForm() {
+            const staffName = document.getElementById('staffName')?.value || '';
+            let donMoi = 0;
+            let donCu = 0;
+            let dsMoi = 0;
+            let dsCu = 0;
+            for (const c of state.recentCustomers) {
+                if (!state.selectedCustomerIds.has(c.id)) continue;
+                const amt = getConsultantShareAmount(c, staffName);
+                const isOld = String(c.customer_type || '').toUpperCase() === 'OLD';
+                if (isOld) {
+                    donCu += 1;
+                    dsCu += amt;
+                } else {
+                    donMoi += 1;
+                    dsMoi += amt;
+                }
+            }
+            const setVal = (key, val) => {
+                const el = document.getElementById(`field_${key}`);
+                if (el) el.value = String(val);
+            };
+            setVal('don_moi', donMoi);
+            setVal('don_cu', donCu);
+            setVal('ds_moi', dsMoi);
+            setVal('ds_cu', dsCu);
+            updateLiveSummary();
+
+            const noteEl = document.getElementById('custAutoNote');
+            const totalSel = state.selectedCustomerIds.size;
+            noteEl.textContent = totalSel > 0
+                ? `Đã tự động tính từ ${totalSel} khách: Mới ${donMoi} (${dsMoi.toLocaleString('vi-VN')}đ) | Cũ ${donCu} (${dsCu.toLocaleString('vi-VN')}đ)`
+                : 'Tích chọn khách hàng bên trên để tự động điền Đón mới / Đón cũ / DS mới / DS cũ.';
+        }
+
+        function renderCustomerPicker() {
+            const card = document.getElementById('customerPickerCard');
+            const box = document.getElementById('custListBox');
+            if (!card || !box) return;
+            card.style.display = 'block';
+
+            document.getElementById('pillMine').classList.toggle('on', state.custFilterMode === 'mine');
+            document.getElementById('pillAll').classList.toggle('on', state.custFilterMode === 'all');
+
+            const list = getFilteredCustomers();
+            if (list.length === 0) {
+                box.innerHTML = '<div style="text-align:center;padding:14px;font-size:12px;color:#64748b;">Không có khách phù hợp — thử bấm "Tất cả (3 ngày)" hoặc nhập SĐT để tìm rộng hơn.</div>';
+                return;
+            }
+            box.innerHTML = list.map(c => {
+                const checked = state.selectedCustomerIds.has(c.id);
+                const isOld = String(c.customer_type || '').toUpperCase() === 'OLD';
+                const paid = Number(c.paid_amount) || 0;
+                const dShort = c.record_date ? `${c.record_date.slice(8, 10)}/${c.record_date.slice(5, 7)}` : '';
+                return `<div class="cust-item ${checked ? 'checked' : ''}" data-cid="${escHtml(c.id)}">
+                    <span class="cust-chk">${checked ? '✓' : ''}</span>
+                    <div class="cust-info">
+                        <div class="cust-name">${escHtml(c.customer_name)}<span class="cust-type-tag ${isOld ? 'old' : 'new'}">${isOld ? 'Cũ' : 'Mới'}</span></div>
+                        <div class="cust-meta">${escHtml([dShort, c.phone, c.service, c.consultant ? 'TV: ' + c.consultant : ''].filter(Boolean).join(' · '))}</div>
+                    </div>
+                    <div class="cust-amt">${paid > 0 ? paid.toLocaleString('vi-VN') + 'đ' : '0đ'}</div>
+                </div>`;
+            }).join('');
+
+            box.querySelectorAll('.cust-item').forEach(el => {
+                el.addEventListener('click', () => {
+                    const cid = el.getAttribute('data-cid');
+                    if (state.selectedCustomerIds.has(cid)) state.selectedCustomerIds.delete(cid);
+                    else state.selectedCustomerIds.add(cid);
+                    renderCustomerPicker();
+                    applySelectedCustomersToForm();
+                });
+            });
+        }
+
+        let custSearchTimer = null;
+        async function fetchCustomersBySearch(q) {
+            try {
+                const res = await fetch(`/api/branch-report/recent-customers?group_id=${encodeURIComponent(state.groupId)}&q=${encodeURIComponent(q)}`);
+                const data = await res.json();
+                if (data?.ok && Array.isArray(data.customers)) {
+                    const existingMap = new Map(state.recentCustomers.map(c => [c.id, c]));
+                    for (const c of data.customers) existingMap.set(c.id, c);
+                    state.recentCustomers = Array.from(existingMap.values());
+                    renderCustomerPicker();
+                }
+            } catch { /* ignore */ }
+        }
+
+        function parseContextFromUrl() {
+            const params = new URLSearchParams(window.location.search);
+            const payload = params.get('payload') || params.get('startapp') || '';
+            let groupId = params.get('group_id') || params.get('chat_id') || '';
+            if (!groupId && payload.startsWith('branchreport_')) {
+                const parts = payload.split('_');
+                if (parts.length >= 2) groupId = parts[1];
+            }
+            const userId = tg?.initDataUnsafe?.user?.id
+                ? String(tg.initDataUnsafe.user.id)
+                : (params.get('user_id') || '');
+            return { groupId, userId };
+        }
+
+        function formatDateVN(iso) {
+            if (!iso) return '--/--/----';
+            const [y, m, d] = iso.split('-');
+            return `${d}/${m}/${y}`;
+        }
+
+        function parseLocalNumber(raw, type) {
+            if (raw === null || raw === undefined || String(raw).trim() === '') return 0;
+            let s = String(raw).trim().toLowerCase().replace(/\s+/g, '').replace(/vnđ|vnd|đ/g, '');
+            let mul = 1;
+            if (type === 'currency') {
+                if (/(triệu|trieu|tr)$/.test(s)) { mul = 1_000_000; s = s.replace(/(triệu|trieu|tr)$/, ''); }
+                else if (/(nghìn|nghin|ngàn|ngan|k)$/.test(s)) { mul = 1_000; s = s.replace(/(nghìn|nghin|ngàn|ngan|k)$/, ''); }
+            }
+            if (mul > 1) {
+                const n = Number(s.replace(/,/g, '.'));
+                return Number.isFinite(n) && n >= 0 ? Math.round(n * mul) : 0;
+            }
+            const cleaned = s.replace(/[.,](?=\d{3}(?:[.,]\d{3})*$)/g, '').replace(/,/g, '.');
+            const n = Number(cleaned);
+            if (!Number.isFinite(n) || n < 0) return 0;
+            return type === 'integer' ? Math.round(n * 100) / 100 : Math.round(n);
+        }
+
+        function showAlert(id, msg) {
+            ['alertError', 'alertWarn', 'alertSuccess'].forEach(elId => {
+                const el = document.getElementById(elId);
+                if (elId === id && msg) {
+                    el.innerHTML = msg;
+                    el.classList.add('show');
+                } else {
+                    el.classList.remove('show');
+                }
+            });
+        }
+
+        function updateLiveSummary() {
+            const values = collectFormValues();
+            const fields = (state.config?.staff_fields || []).filter(f => f.visible !== false);
+            const prev = state.monthlyBeforeTodayTotals || {};
+            const totals = {};
+
+            for (const f of fields) {
+                if (f.type === 'integer' || f.type === 'currency') {
+                    totals[f.key] = (Number(prev[f.key]) || 0) + parseLocalNumber(values[f.key], f.type);
+                }
+            }
+
+            const fieldKeys = new Set(fields.map(f => f.key));
+            const tongMoi = Number(totals.don_moi) || 0;
+            const tongCu = Number(totals.don_cu) || 0;
+            const tongToi = tongMoi + tongCu;
+            const dsCu = Number(totals.ds_cu) || 0;
+            const dsMoi = Number(totals.ds_moi) || 0;
+            const ds1Lan = Number(totals.ds_khach_1_lan) || 0;
+            const dsLieuTrinh = Number(totals.ds_khach_lieu_trinh) || 0;
+
+            const rows = [];
+            if (fieldKeys.has('don_moi') || fieldKeys.has('don_cu')) {
+                rows.push({ label: 'Tổng tới', val: tongToi.toLocaleString('vi-VN') });
+            }
+            if (fieldKeys.has('don_cu')) {
+                rows.push({ label: 'Tổng cũ', val: tongCu.toLocaleString('vi-VN') });
+            }
+            if (fieldKeys.has('don_moi')) {
+                rows.push({ label: 'Tổng mới', val: tongMoi.toLocaleString('vi-VN') });
+            }
+            if (fieldKeys.has('ds_cu')) {
+                rows.push({ label: 'DS cũ', val: `${dsCu.toLocaleString('vi-VN')}đ` });
+            }
+            if (fieldKeys.has('ds_moi')) {
+                rows.push({ label: 'DS mới', val: `${dsMoi.toLocaleString('vi-VN')}đ` });
+            }
+            if (fieldKeys.has('ds_khach_1_lan')) {
+                rows.push({ label: 'DS khách 1 lần', val: `${ds1Lan.toLocaleString('vi-VN')}đ` });
+            }
+            if (fieldKeys.has('ds_khach_lieu_trinh')) {
+                rows.push({ label: 'DS khách liệu trình', val: `${dsLieuTrinh.toLocaleString('vi-VN')}đ` });
+            }
+
+            const stdKeys = new Set(['don_moi', 'don_cu', 'ds_moi', 'ds_cu', 'ds_khach_1_lan', 'ds_khach_lieu_trinh']);
+            for (const f of fields) {
+                if ((f.type === 'integer' || f.type === 'currency') && !stdKeys.has(f.key)) {
+                    const num = Number(totals[f.key]) || 0;
+                    rows.push({
+                        label: f.label,
+                        val: f.type === 'currency' ? `${num.toLocaleString('vi-VN')}đ` : num.toLocaleString('vi-VN')
+                    });
+                }
+            }
+
+            const container = document.getElementById('autoSummaryRows');
+            container.innerHTML = rows.map(r => (
+                `<div class="auto-row"><span class="k">${r.label}</span><span class="v">${r.val}</span></div>`
+            )).join('');
+
+            // Warning KPI theo tiến độ tháng (chia đều theo số ngày thực tế của tháng)
+            const warnBox = document.getElementById('kpiWarnBox');
+            const okBox = document.getElementById('kpiOkBox');
+            const kpiMonth = Number(state.monthlyKpiTarget) || 0;
+            const daysInMonth = Number(state.monthInfo?.daysInMonth) || 30;
+            const dayOfMonth = Number(state.monthInfo?.dayOfMonth) || 1;
+            const actualDs = dsMoi + dsCu;
+
+            if (kpiMonth > 0) {
+                const dailyKpi = Math.round(kpiMonth / daysInMonth);
+                const expectedToDate = Math.round((kpiMonth / daysInMonth) * dayOfMonth);
+                const pct = expectedToDate > 0 ? Math.round((actualDs / expectedToDate) * 100) : 100;
+                if (actualDs < expectedToDate) {
+                    const diff = expectedToDate - actualDs;
+                    warnBox.innerHTML = `⚠️ Warning KPI: Chưa đạt tiến độ tháng (${pct}%) — KPI/ngày: ${dailyKpi.toLocaleString('vi-VN')}đ, cần đạt đến hôm nay: ${expectedToDate.toLocaleString('vi-VN')}đ (thiếu ${diff.toLocaleString('vi-VN')}đ).`;
+                    warnBox.classList.add('show');
+                    okBox.classList.remove('show');
+                } else {
+                    okBox.textContent = `✅ Đạt tiến độ KPI tháng (${pct}% — KPI/ngày: ${dailyKpi.toLocaleString('vi-VN')}đ).`;
+                    okBox.classList.add('show');
+                    warnBox.classList.remove('show');
+                }
+            } else {
+                warnBox.classList.remove('show');
+                okBox.classList.remove('show');
+            }
+            syncSubmitButtonState();
+        }
+
+        function getFormSignature() {
+            const staffName = (document.getElementById('staffName')?.value || '').trim();
+            const position = document.getElementById('positionSelect')?.value || '';
+            const values = collectFormValues();
+            const sortedVals = {};
+            for (const key of Object.keys(values).sort()) {
+                sortedVals[key] = String(values[key] ?? '').trim();
+            }
+            return JSON.stringify({ staffName, position, values: sortedVals });
+        }
+
+        function syncSubmitButtonState() {
+            const submitBtn = document.getElementById('submitBtn');
+            if (!submitBtn) return;
+            if (state.submitting) {
+                submitBtn.disabled = true;
+                submitBtn.textContent = 'Đang gửi báo cáo…';
+                return;
+            }
+            const unchanged = state.hasSubmitted && getFormSignature() === state.lastSubmittedSignature;
+            if (unchanged) {
+                submitBtn.disabled = true;
+                submitBtn.textContent = '✅ Đã nộp báo cáo (chưa có thay đổi)';
+            } else if (state.hasSubmitted) {
+                submitBtn.disabled = false;
+                submitBtn.textContent = '✏️ Cập nhật báo cáo';
+            } else {
+                submitBtn.disabled = false;
+                submitBtn.textContent = 'Gửi báo cáo';
+            }
+        }
+
+        function collectFormValues() {
+            const values = {};
+            const fields = (state.config?.staff_fields || []).filter(f => f.visible !== false);
+            for (const f of fields) {
+                const el = document.getElementById(`field_${f.key}`);
+                if (el) values[f.key] = el.value;
+            }
+            return values;
+        }
+
+        function renderForm(data) {
+            state.config = data.config;
+            state.reportDate = data.reportDate;
+            state.monthInfo = data.monthInfo || null;
+            state.monthlyBeforeTodayTotals = data.monthlyBeforeTodayTotals || {};
+            state.monthlyKpiTarget = Number(data.monthlyKpiTarget || 0);
+
+            if (state.monthInfo?.monthLabel) {
+                document.getElementById('autoSummaryTitle').textContent = `Lũy kế tháng ${state.monthInfo.monthLabel}`;
+            }
+
+            document.getElementById('groupTitle').textContent = data.group?.group_name || `Nhóm ${state.groupId}`;
+            document.getElementById('dateBadge').textContent = formatDateVN(data.reportDate);
+            document.getElementById('deadlineBadge').textContent = `Hạn: ${data.config?.features?.deadline_time || '19:00'}`;
+
+            const existing = data.existingReport;
+            if (existing) {
+                document.getElementById('statusBadge').style.display = 'inline-flex';
+                document.getElementById('submitBtn').textContent = 'Cập nhật báo cáo';
+            }
+
+            const staffNameInput = document.getElementById('staffName');
+            staffNameInput.value = existing?.staff_name
+                || data.employee?.full_name
+                || [tg?.initDataUnsafe?.user?.first_name, tg?.initDataUnsafe?.user?.last_name].filter(Boolean).join(' ');
+
+            const posSelect = document.getElementById('positionSelect');
+            posSelect.innerHTML = '';
+            const positions = Array.isArray(data.config?.positions) && data.config.positions.length > 0
+                ? data.config.positions
+                : ['Tư vấn', 'Kỹ thuật viên', 'Lễ tân', 'CSKH', 'Quản lý'];
+            const currentPos = existing?.position || data.employee?.position || '';
+            const allPos = currentPos && !positions.includes(currentPos) ? [currentPos, ...positions] : positions;
+            posSelect.appendChild(new Option('-- Chọn vị trí --', ''));
+            for (const p of allPos) {
+                const opt = new Option(p, p);
+                if (p === currentPos) opt.selected = true;
+                posSelect.appendChild(opt);
+            }
+
+            const fieldsContainer = document.getElementById('dynamicFields');
+            fieldsContainer.innerHTML = '';
+            const fields = (data.config?.staff_fields || []).filter(f => f.visible !== false);
+            for (const field of fields) {
+                const wrap = document.createElement('div');
+                wrap.className = field.type === 'text' ? 'field full' : 'field';
+
+                const label = document.createElement('label');
+                label.setAttribute('for', `field_${field.key}`);
+                label.innerHTML = `${field.label}${field.required ? ' <span class="req">*</span>' : ''}`;
+                wrap.appendChild(label);
+
+                const existingVal = existing?.form_values?.[field.key];
+                if (field.type === 'select') {
+                    const sel = document.createElement('select');
+                    sel.id = `field_${field.key}`;
+                    sel.appendChild(new Option('-- Chọn --', ''));
+                    for (const optVal of (field.options || [])) {
+                        const opt = new Option(optVal, optVal);
+                        if (String(existingVal ?? '') === optVal) opt.selected = true;
+                        sel.appendChild(opt);
+                    }
+                    sel.addEventListener('change', syncSubmitButtonState);
+                    wrap.appendChild(sel);
+                } else {
+                    const inp = document.createElement('input');
+                    inp.id = `field_${field.key}`;
+                    inp.type = 'text';
+                    if (field.type === 'integer') {
+                        inp.inputMode = 'decimal';
+                        inp.placeholder = '0, 1, 0.5';
+                    } else if (field.type === 'currency') {
+                        inp.inputMode = 'decimal';
+                        inp.placeholder = '0 hoặc 15tr';
+                    } else {
+                        inp.placeholder = `Nhập ${field.label.toLowerCase()}`;
+                    }
+                    if (existingVal !== undefined && existingVal !== null) {
+                        inp.value = String(existingVal);
+                    }
+                    inp.addEventListener('input', updateLiveSummary);
+                    wrap.appendChild(inp);
+                }
+                fieldsContainer.appendChild(wrap);
+            }
+
+            state.recentCustomers = Array.isArray(data.recentCustomers) ? data.recentCustomers : [];
+            state.selectedCustomerIds = new Set();
+            const currentStaffName = staffNameInput.value;
+            const hasMine = state.recentCustomers.some(c => staffMatchesCustomer(c, currentStaffName));
+            state.custFilterMode = hasMine ? 'mine' : 'all';
+
+            // Nếu chưa nộp báo cáo hôm nay, tự động tích sẵn khách hôm nay của tư vấn & nhảy số luôn
+            if (!existing && state.recentCustomers.length > 0) {
+                for (const c of state.recentCustomers) {
+                    if (c.record_date === state.reportDate && staffMatchesCustomer(c, currentStaffName) && (Number(c.paid_amount) > 0 || Number(c.bill_amount) > 0)) {
+                        state.selectedCustomerIds.add(c.id);
+                    }
+                }
+            }
+            if (state.recentCustomers.length > 0 || true) {
+                renderCustomerPicker();
+                if (!existing && state.selectedCustomerIds.size > 0) {
+                    applySelectedCustomersToForm();
+                } else {
+                    document.getElementById('custAutoNote').textContent = 'Tích chọn khách hàng bên trên để tự động điền Đón mới / Đón cũ / DS mới / DS cũ.';
+                }
+            }
+
+            updateLiveSummary();
+            state.hasSubmitted = Boolean(existing);
+            state.lastSubmittedSignature = existing ? getFormSignature() : null;
+            syncSubmitButtonState();
+            document.getElementById('loadingBox').style.display = 'none';
+            document.getElementById('mainContent').style.display = 'block';
+        }
+
+        async function submitReport(ignoreWarnings = false) {
+            if (state.submitting) return;
+            if (state.hasSubmitted && getFormSignature() === state.lastSubmittedSignature) {
+                showAlert('alertSuccess', '✅ Báo cáo hôm nay của bạn đã được nộp, chưa có thay đổi mới.');
+                syncSubmitButtonState();
+                return;
+            }
+            state.submitting = true;
+            const submitBtn = document.getElementById('submitBtn');
+            const confirmWarnBtn = document.getElementById('confirmWarnBtn');
+            syncSubmitButtonState();
+            confirmWarnBtn.disabled = true;
+            showAlert(null, '');
+
+            try {
+                const res = await fetch('/api/branch-report/submit', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        telegramGroupId: state.groupId,
+                        telegramUserId: state.userId,
+                        payload: {
+                            report_date: state.reportDate,
+                            staff_name: document.getElementById('staffName').value.trim(),
+                            position: document.getElementById('positionSelect').value,
+                            form_values: collectFormValues(),
+                            ignore_warnings: ignoreWarnings
+                        }
+                    })
+                });
+                const data = await res.json();
+
+                if (data.needsConfirmation) {
+                    showAlert('alertWarn', `<b>⚠️ Cảnh báo kiểm tra chéo:</b><br>• ${(data.warnings || []).join('<br>• ')}`);
+                    confirmWarnBtn.style.display = 'block';
+                    return;
+                }
+
+                if (!res.ok || !data.ok) {
+                    const errs = (data.errors && data.errors.length > 0) ? data.errors.join('<br>• ') : (data.message || 'Gửi báo cáo thất bại');
+                    showAlert('alertError', `<b>❌ Không thể gửi:</b><br>• ${errs}`);
+                    confirmWarnBtn.style.display = 'none';
+                    return;
+                }
+
+                confirmWarnBtn.style.display = 'none';
+                document.getElementById('statusBadge').style.display = 'inline-flex';
+                state.hasSubmitted = true;
+                state.lastSubmittedSignature = getFormSignature();
+                showAlert('alertSuccess', data.unchanged
+                    ? '✅ Báo cáo hôm nay của bạn đã được ghi nhận, chưa có thay đổi mới.'
+                    : data.isUpdate
+                        ? '✅ Đã cập nhật trực tiếp lên báo cáo hiện có trong nhóm!'
+                        : '✅ Đã nộp báo cáo thành công và đồng bộ vào nhóm!');
+
+                if (tg?.HapticFeedback) {
+                    tg.HapticFeedback.notificationOccurred('success');
+                }
+            } catch (err) {
+                showAlert('alertError', `❌ Lỗi kết nối máy chủ: ${err.message}`);
+            } finally {
+                state.submitting = false;
+                confirmWarnBtn.disabled = false;
+                syncSubmitButtonState();
+            }
+        }
+
+        async function bootstrap() {
+            const { groupId, userId } = parseContextFromUrl();
+            state.groupId = groupId;
+            state.userId = userId;
+
+            if (!groupId || !userId) {
+                document.getElementById('loadingBox').innerHTML =
+                    '⚠️ Không xác định được nhóm hoặc tài khoản Telegram.<br>Vui lòng mở biểu mẫu trực tiếp từ nút trong nhóm Telegram.';
+                return;
+            }
+
+            try {
+                const res = await fetch(`/api/branch-report/bootstrap?group_id=${encodeURIComponent(groupId)}&user_id=${encodeURIComponent(userId)}`);
+                const data = await res.json();
+                if (!res.ok || !data.ok) {
+                    document.getElementById('loadingBox').textContent = `⚠️ ${data.message || 'Không thể tải biểu mẫu'}`;
+                    return;
+                }
+                renderForm(data);
+            } catch (err) {
+                document.getElementById('loadingBox').textContent = `❌ Lỗi tải dữ liệu: ${err.message}`;
+            }
+        }
+
+        document.getElementById('reportForm').addEventListener('submit', (e) => {
+            e.preventDefault();
+            submitReport(false);
+        });
+        document.getElementById('staffName').addEventListener('input', syncSubmitButtonState);
+        document.getElementById('positionSelect').addEventListener('change', syncSubmitButtonState);
+        document.getElementById('confirmWarnBtn').addEventListener('click', () => {
+            submitReport(true);
+        });
+
+        document.getElementById('pillMine').addEventListener('click', () => {
+            state.custFilterMode = 'mine';
+            renderCustomerPicker();
+        });
+        document.getElementById('pillAll').addEventListener('click', () => {
+            state.custFilterMode = 'all';
+            renderCustomerPicker();
+        });
+        document.getElementById('pillSelectAll').addEventListener('click', () => {
+            for (const c of getFilteredCustomers()) state.selectedCustomerIds.add(c.id);
+            renderCustomerPicker();
+            applySelectedCustomersToForm();
+        });
+        document.getElementById('pillClearAll').addEventListener('click', () => {
+            state.selectedCustomerIds.clear();
+            renderCustomerPicker();
+            applySelectedCustomersToForm();
+        });
+        document.getElementById('custSearchInput').addEventListener('input', (e) => {
+            state.custSearch = e.target.value;
+            renderCustomerPicker();
+            clearTimeout(custSearchTimer);
+            const q = state.custSearch.trim();
+            if (q.length >= 3) {
+                custSearchTimer = setTimeout(() => fetchCustomersBySearch(q), 300);
+            }
+        });
+        document.getElementById('staffName').addEventListener('input', () => {
+            renderCustomerPicker();
+            if (state.selectedCustomerIds.size > 0) applySelectedCustomersToForm();
+        });
+
+        bootstrap();
+    </script>
+</body>
+</html>

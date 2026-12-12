@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Danh Sách Phạt Tháng</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <style>
+        :root {
+            --bg: #f1f5f9;
+            --card: #ffffff;
+            --ink: #0f172a;
+            --muted: #64748b;
+            --line: #e2e8f0;
+            --brand: #1d4ed8;
+            --bad: #dc2626;
+            --bad-soft: #fef2f2;
+            --bad-line: #fecaca;
+            --ok: #059669;
+            --ok-soft: #ecfdf5;
+        }
+        * { box-sizing: border-box; margin: 0; padding: 0; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background: var(--bg);
+            color: var(--ink);
+            padding: 12px 12px 28px;
+        }
+        .header {
+            background: linear-gradient(135deg, #1e3a8a, #2563eb);
+            color: #fff;
+            border-radius: 14px;
+            padding: 14px 16px;
+            margin-bottom: 10px;
+        }
+        .header h1 { font-size: 16px; font-weight: 800; }
+        .header p { font-size: 12px; opacity: .9; margin-top: 3px; }
+        .month-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 8px 10px;
+            margin-bottom: 10px;
+        }
+        .month-bar button {
+            border: 1px solid var(--line);
+            background: #f8fafc;
+            color: var(--ink);
+            border-radius: 8px;
+            padding: 6px 10px;
+            font-size: 12px;
+            font-weight: 700;
+            cursor: pointer;
+        }
+        .month-bar span { font-size: 14px; font-weight: 800; color: var(--brand); }
+        .summary-bar {
+            display: grid;
+            grid-template-columns: 1.3fr 1fr 1fr;
+            gap: 8px;
+            margin-bottom: 10px;
+        }
+        .sum-box {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 10px;
+            text-align: center;
+        }
+        .sum-box.bad { background: var(--bad-soft); border-color: var(--bad-line); }
+        .sum-label { font-size: 10.5px; color: var(--muted); font-weight: 600; }
+        .sum-val { font-size: 15px; font-weight: 800; margin-top: 2px; }
+        .sum-box.bad .sum-val { color: var(--bad); }
+        .filter-row {
+            display: flex;
+            gap: 6px;
+            margin-bottom: 10px;
+        }
+        .filter-btn {
+            flex: 1;
+            border: 1px solid var(--line);
+            background: var(--card);
+            border-radius: 9px;
+            padding: 7px 6px;
+            font-size: 11.5px;
+            font-weight: 700;
+            color: #475569;
+            cursor: pointer;
+        }
+        .filter-btn.active {
+            background: var(--brand);
+            color: #fff;
+            border-color: var(--brand);
+        }
+        .staff-card {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            margin-bottom: 8px;
+            overflow: hidden;
+        }
+        .staff-card.has-penalty { border-left: 4px solid var(--bad); }
+        .staff-card.clean { border-left: 4px solid var(--ok); }
+        .staff-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 12px;
+            cursor: pointer;
+        }
+        .staff-name { font-size: 14px; font-weight: 800; color: var(--ink); }
+        .staff-meta { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+        .staff-right { text-align: right; flex-shrink: 0; }
+        .penalty-total { font-size: 14px; font-weight: 800; color: var(--bad); }
+        .penalty-total.zero { color: var(--ok); }
+        .toggle-hint { font-size: 10.5px; color: var(--brand); font-weight: 600; margin-top: 2px; }
+        .staff-detail {
+            display: none;
+            border-top: 1px solid var(--line);
+            background: #f8fafc;
+            padding: 10px 12px;
+        }
+        .staff-card.open .staff-detail { display: block; }
+        .sub-title {
+            font-size: 11px;
+            font-weight: 800;
+            text-transform: uppercase;
+            color: var(--muted);
+            margin: 6px 0 5px;
+        }
+        .sub-title:first-child { margin-top: 0; }
+        .row-line {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 8px;
+            padding: 6px 0;
+            border-bottom: 1px dashed #e2e8f0;
+            font-size: 12px;
+        }
+        .row-line:last-child { border-bottom: none; }
+        .row-amt { font-weight: 800; color: var(--bad); white-space: nowrap; }
+        .row-ok { font-weight: 700; color: var(--ok); white-space: nowrap; }
+        .empty, .loading, .error-box {
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-radius: 12px;
+            padding: 20px 14px;
+            text-align: center;
+            font-size: 13px;
+            color: var(--muted);
+        }
+        .error-box { background: var(--bad-soft); border-color: var(--bad-line); color: var(--bad); }
+    </style>
+  <link rel="icon" type="image/jpeg" href="/logo-adsup.jpg" />
+  <link rel="apple-touch-icon" href="/logo-adsup.jpg" />
+  <script src="/adsup-brand.js" defer></script>
+</head>
+<body>
+    <div class="header">
+        <h1>📋 Danh Sách Phạt Cộng Dồn Tháng</h1>
+        <p id="groupSub">Đang tải dữ liệu nhóm...</p>
+    </div>
+
+    <div class="month-bar">
+        <button type="button" id="btnPrev">◀ Tháng trước</button>
+        <span id="monthLabel">--/----</span>
+        <button type="button" id="btnNext">Tháng sau ▶</button>
+    </div>
+
+    <div class="summary-bar">
+        <div class="sum-box bad">
+            <div class="sum-label">💸 Tổng phạt tháng</div>
+            <div class="sum-val" id="sumTotalPenalty">0đ</div>
+        </div>
+        <div class="sum-box">
+            <div class="sum-label">🚨 Lượt vi phạm</div>
+            <div class="sum-val" id="sumViolations">0</div>
+        </div>
+        <div class="sum-box">
+            <div class="sum-label">👥 Nhân sự phạt</div>
+            <div class="sum-val" id="sumStaff">0/0</div>
+        </div>
+    </div>
+
+    <div class="filter-row">
+        <button type="button" class="filter-btn active" data-filter="ALL">Tất cả</button>
+        <button type="button" class="filter-btn" data-filter="PENALTY">Có vi phạm</button>
+        <button type="button" class="filter-btn" data-filter="CLEAN">Không vi phạm</button>
+    </div>
+
+    <div id="errorBox" class="error-box" style="display:none; margin-bottom:10px;"></div>
+    <div id="loadingBox" class="loading">Đang tải danh sách phạt...</div>
+    <div id="listContainer"></div>
+
+    <script>
+        const tg = window.Telegram?.WebApp;
+        if (tg) { tg.ready(); tg.expand(); }
+
+        function esc(str) {
+            return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        }
+        function fmtMoney(v) {
+            return `${Math.round(Number(v) || 0).toLocaleString('vi-VN')}đ`;
+        }
+        function fmtDate(iso) {
+            if (!iso) return '—';
+            const p = String(iso).slice(0, 10).split('-');
+            return p.length === 3 ? `${p[2]}/${p[1]}` : iso;
+        }
+
+        function parsePayload() {
+            const u = new URLSearchParams(window.location.search);
+            const raw = u.get('payload') || tg?.initDataUnsafe?.start_param || '';
+            const parts = raw.split('_');
+            if (parts.length >= 4) {
+                return { action: parts[0], chatId: parts[1], ts: parts[2], sig: parts[3] };
+            }
+            return {
+                action: u.get('action') || 'reportpenalty',
+                chatId: u.get('chat_id') || '',
+                ts: u.get('ts') || '',
+                sig: u.get('sig') || ''
+            };
+        }
+
+        const payload = parsePayload();
+        const nowVN = new Date(Date.now() + 7 * 3600 * 1000);
+        let currentYear = nowVN.getUTCFullYear();
+        let currentMonth = nowVN.getUTCMonth() + 1;
+        let currentFilter = 'ALL';
+        let lastData = null;
+
+        function getMonthKey() {
+            return `${currentYear}-${String(currentMonth).padStart(2, '0')}`;
+        }
+
+        async function loadData() {
+            const errBox = document.getElementById('errorBox');
+            const loadBox = document.getElementById('loadingBox');
+            const listEl = document.getElementById('listContainer');
+            errBox.style.display = 'none';
+            loadBox.style.display = 'block';
+            listEl.innerHTML = '';
+            document.getElementById('monthLabel').textContent = `Tháng ${String(currentMonth).padStart(2, '0')}/${currentYear}`;
+
+            const initData = tg?.initData || '';
+            if (!initData) {
+                loadBox.style.display = 'none';
+                errBox.textContent = 'Vui lòng mở trang này trực tiếp từ nút DS Phạt trong nhóm Telegram.';
+                errBox.style.display = 'block';
+                return;
+            }
+
+            try {
+                const qs = new URLSearchParams({
+                    month: getMonthKey(),
+                    ...(payload.chatId ? { chat_id: payload.chatId, action: payload.action, ts: payload.ts, sig: payload.sig } : {})
+                });
+                const res = await fetch(`/api/bot/monthly-penalties?${qs.toString()}`, {
+                    headers: { 'x-telegram-init-data': initData },
+                    cache: 'no-store'
+                });
+                const data = await res.json();
+                if (!res.ok || !data.success) throw new Error(data.message || 'Không tải được dữ liệu.');
+                lastData = data;
+                render();
+            } catch (err) {
+                errBox.textContent = err.message || 'Lỗi kết nối hệ thống.';
+                errBox.style.display = 'block';
+            } finally {
+                loadBox.style.display = 'none';
+            }
+        }
+
+        function render() {
+            if (!lastData) return;
+            const g = lastData.group || {};
+            const sum = lastData.groupSummary || {};
+            document.getElementById('groupSub').textContent = `${g.groupName || 'Nhóm báo cáo'} · Tháng ${lastData.monthLabel}`;
+            document.getElementById('sumTotalPenalty').textContent = sum.totalPenaltyAmount > 0 ? `-${fmtMoney(sum.totalPenaltyAmount)}` : '0đ';
+            document.getElementById('sumViolations').textContent = String(sum.totalViolations || 0);
+            document.getElementById('sumStaff').textContent = `${sum.staffWithPenalties || 0}/${sum.totalStaff || 0}`;
+
+            const all = lastData.staffList || [];
+            const filtered = all.filter(s => {
+                if (currentFilter === 'PENALTY') return s.totalPenaltyAmount > 0;
+                if (currentFilter === 'CLEAN') return s.totalPenaltyAmount === 0;
+                return true;
+            });
+
+            const listEl = document.getElementById('listContainer');
+            if (filtered.length === 0) {
+                listEl.innerHTML = '<div class="empty">Không có nhân sự nào trong mục lọc này.</div>';
+                return;
+            }
+
+            listEl.innerHTML = filtered.map((s, idx) => {
+                const hasPen = s.totalPenaltyAmount > 0;
+                const penHtml = s.penalties.length === 0
+                    ? '<div class="row-line"><span>Không có lỗi vi phạm trong tháng</span><span class="row-ok">0đ</span></div>'
+                    : s.penalties.map(p => `
+                        <div class="row-line">
+                            <span><b>${fmtDate(p.date)}</b> · ${esc(p.reason)}</span>
+                            <span class="row-amt">-${fmtMoney(p.amount)}</span>
+                        </div>
+                    `).join('');
+
+                const repHtml = s.reports.length === 0
+                    ? '<div class="row-line"><span>Chưa có ngày nào nộp báo cáo trong tháng</span></div>'
+                    : s.reports.map(r => `
+                        <div class="row-line">
+                            <span><b>${fmtDate(r.reportDate)}</b> · KPI ${r.kpiActual}/${r.kpiRequired}${r.isLate ? ' (Muộn)' : ''}</span>
+                            <span class="row-ok">Đã nộp</span>
+                        </div>
+                    `).join('');
+
+                return `
+                    <div class="staff-card ${hasPen ? 'has-penalty' : 'clean'} ${idx === 0 && hasPen ? 'open' : ''}">
+                        <div class="staff-head" onclick="this.parentElement.classList.toggle('open')">
+                            <div>
+                                <div class="staff-name">${esc(s.fullName)}</div>
+                                <div class="staff-meta">Đã nộp: ${s.reportDays} ngày · Vi phạm: ${s.violationCount} lần</div>
+                            </div>
+                            <div class="staff-right">
+                                <div class="penalty-total ${hasPen ? '' : 'zero'}">${hasPen ? '-' + fmtMoney(s.totalPenaltyAmount) : '0đ'}</div>
+                                <div class="toggle-hint">Xem chi tiết ▾</div>
+                            </div>
+                        </div>
+                        <div class="staff-detail">
+                            <div class="sub-title">🚨 Chi tiết vi phạm & phạt cộng dồn (${s.violationCount})</div>
+                            ${penHtml}
+                            <div class="sub-title">📊 Ngày đã nộp báo cáo trong tháng (${s.reportDays})</div>
+                            ${repHtml}
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        document.querySelectorAll('.filter-btn').forEach(btn => {
+            btn.addEventListener('click', () => {
+                document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
+                btn.classList.add('active');
+                currentFilter = btn.dataset.filter;
+                render();
+            });
+        });
+
+        document.getElementById('btnPrev').addEventListener('click', () => {
+            currentMonth -= 1;
+            if (currentMonth < 1) { currentMonth = 12; currentYear -= 1; }
+            loadData();
+        });
+        document.getElementById('btnNext').addEventListener('click', () => {
+            currentMonth += 1;
+            if (currentMonth > 12) { currentMonth = 1; currentYear += 1; }
+            loadData();
+        });
+
+        loadData();
+    </script>
+</body>
+</html>

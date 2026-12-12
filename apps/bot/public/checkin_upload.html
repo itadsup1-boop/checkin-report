@@ -1,0 +1,930 @@
+<!doctype html>
+<html lang="vi">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+    <title>Check-in / Check-out Ảnh & Video Chấm Công</title>
+
+    <!--
+      Token màu dùng chung với ba Mini App quản lý kho (nhập/xuất/tồn) — xem
+      apps/bot/public/shared-ui/theme-tokens.css. Trang này KHÔNG khai lại màu
+      sắc riêng, chỉ khai layout, để mọi Mini App trong hệ thống luôn cùng một
+      bộ nhận diện.
+    -->
+    <link rel="stylesheet" href="/mini-app/shared-ui/theme-tokens.css">
+
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+
+    <style>
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        html, body { height: 100%; }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            font-size: 15px;
+            line-height: 1.45;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        button, input { font: inherit; color: inherit; }
+        button { cursor: pointer; border: 0; background: none; }
+
+        .app {
+            max-width: 420px;
+            margin: 0 auto;
+            min-height: 100vh;
+            min-height: 100dvh;
+            display: flex;
+            flex-direction: column;
+        }
+
+        /* ---------- Thanh trên: hồ sơ + giờ hệ thống ---------- */
+
+        .topbar {
+            position: sticky; top: 0; z-index: 20;
+            background: var(--card-blur);
+            backdrop-filter: blur(10px);
+            border-bottom: 1px solid var(--line-soft);
+            padding: 12px 16px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .avatar {
+            width: 38px; height: 38px; flex-shrink: 0;
+            border-radius: var(--r-full);
+            background: linear-gradient(135deg, var(--brand), var(--brand-dark));
+            color: #fff;
+            display: flex; align-items: center; justify-content: center;
+            font-weight: 800; font-size: 15px;
+        }
+
+        .topbar__name { font-size: 13.5px; font-weight: 800; }
+        .topbar__role { font-size: 11px; color: var(--faint); font-weight: 600; margin-top: 1px; }
+        .topbar__clock { margin-left: auto; text-align: right; }
+        .topbar__time { font-size: 15px; font-weight: 800; color: var(--brand-dark); font-variant-numeric: tabular-nums; }
+        .topbar__date { font-size: 9.5px; color: var(--faint); font-weight: 600; }
+
+        /* ---------- Thân ---------- */
+
+        .body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 14px 16px 100px; }
+
+        .section-label { font-size: 11px; color: var(--faint); margin: 0 0 8px 2px; font-weight: 700; }
+
+        /* ---------- Vùng chọn video ---------- */
+
+        .dropzone {
+            border: 2px dashed var(--line);
+            border-radius: var(--r-lg);
+            background: var(--card);
+            padding: 30px 16px;
+            text-align: center;
+            transition: border-color .15s ease, background .15s ease;
+        }
+
+        .dropzone--drag { border-color: var(--brand); background: var(--brand-soft); }
+
+        .dropzone__icon { font-size: 34px; margin-bottom: 10px; }
+        .dropzone__title { font-size: 13.5px; font-weight: 800; margin-bottom: 4px; }
+        .dropzone__desc { font-size: 11px; color: var(--muted); line-height: 1.5; max-width: 260px; margin: 0 auto; }
+
+        /* ---------- Xem trước video đã chọn ---------- */
+
+        .preview { display: none; }
+        .preview--show { display: block; }
+
+        .preview__player {
+            border-radius: var(--r-lg);
+            overflow: hidden;
+            background: var(--camera-bg);
+            box-shadow: var(--shadow-card);
+        }
+
+        .preview__player video { width: 100%; display: block; max-height: 260px; background: var(--camera-bg); }
+
+        .file-meta {
+            margin-top: 10px;
+            background: var(--card);
+            border: 1px solid var(--line-soft);
+            border-radius: var(--r-md);
+            padding: 10px 12px;
+            display: flex; align-items: center; gap: 10px;
+            box-shadow: var(--shadow-card);
+        }
+
+        .file-meta__icon {
+            width: 34px; height: 34px; flex-shrink: 0;
+            border-radius: var(--r-sm);
+            background: var(--brand-soft); color: var(--brand);
+            display: flex; align-items: center; justify-content: center;
+            font-size: 16px;
+        }
+
+        .file-meta__name { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .file-meta__size { font-size: 11px; color: var(--faint); font-weight: 600; }
+
+        /* ---------- Nút bấm dùng chung ---------- */
+
+        .btn {
+            width: 100%;
+            height: 44px;
+            border-radius: var(--r-md);
+            font-size: 13px;
+            font-weight: 800;
+            display: flex; align-items: center; justify-content: center; gap: 6px;
+        }
+
+        .btn--ghost {
+            margin-top: 10px;
+            background: var(--surface);
+            border: 1px solid var(--line-soft);
+            color: var(--ink);
+        }
+
+        .btn--brand {
+            background: var(--brand);
+            color: #fff;
+            box-shadow: var(--shadow-brand);
+        }
+
+        .btn--brand:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+
+        .shake { animation: shakeAnim .4s ease; }
+        @keyframes shakeAnim {
+            0%, 100% { transform: translateX(0); }
+            20% { transform: translateX(-5px); }
+            40% { transform: translateX(5px); }
+            60% { transform: translateX(-3px); }
+            80% { transform: translateX(3px); }
+        }
+
+        /* ---------- Cảnh báo ---------- */
+
+        .banner {
+            display: none;
+            margin-top: 12px;
+            align-items: flex-start; gap: 8px;
+            border-radius: var(--r-lg);
+            padding: 11px 12px;
+            font-size: 12px;
+            line-height: 1.5;
+        }
+
+        .banner--show { display: flex; }
+
+        .banner--bad { background: var(--bad-soft); border: 1px solid var(--bad-line); color: var(--bad-dark); }
+        .banner--warn { background: var(--warn-soft); border: 1px solid var(--warn-line); color: var(--warn-dark); }
+
+        /* ---------- Thanh dưới cố định ---------- */
+
+        .footbar {
+            position: fixed; bottom: 0; left: 0; right: 0;
+            display: flex; justify-content: center;
+            padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+            border-top: 1px solid var(--line-soft);
+            background: var(--card-blur);
+            backdrop-filter: blur(10px);
+        }
+
+        .footbar > .btn { max-width: 420px; }
+
+        /* ---------- Lớp phủ xử lý ---------- */
+
+        .overlay {
+            position: fixed; inset: 0; z-index: 100;
+            background: var(--scrim);
+            display: none;
+            align-items: center; justify-content: center;
+            padding: 20px;
+        }
+
+        .overlay--show { display: flex; }
+
+        .overlay__card {
+            width: 100%; max-width: 320px;
+            background: var(--card);
+            border-radius: var(--r-lg);
+            padding: 26px 22px;
+            text-align: center;
+            box-shadow: var(--shadow-float);
+        }
+
+        .spinner {
+            width: 46px; height: 46px;
+            border: 4px solid var(--brand-soft);
+            border-top-color: var(--brand);
+            border-radius: var(--r-full);
+            margin: 0 auto 16px;
+            animation: spin .8s linear infinite;
+        }
+
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        .overlay__title { font-size: 13.5px; font-weight: 800; margin-bottom: 6px; }
+        .overlay__sub { font-size: 11.5px; color: var(--muted); margin-bottom: 14px; }
+
+        .progress-track { height: 7px; background: var(--line-soft); border-radius: var(--r-full); overflow: hidden; }
+        .progress-fill { height: 100%; width: 0%; background: var(--brand); border-radius: var(--r-full); transition: width .15s ease; }
+        .progress-pct { margin-top: 8px; font-size: 11px; color: var(--muted); font-weight: 700; }
+
+        /* ---------- Màn hình thành công ---------- */
+
+        .success { position: fixed; inset: 0; z-index: 100; background: var(--bg); display: none; flex-direction: column; align-items: center; justify-content: center; padding: 20px; text-align: center; }
+        .success--show { display: flex; }
+
+        .success__icon {
+            width: 76px; height: 76px;
+            border-radius: var(--r-full);
+            background: var(--ok-soft); color: var(--ok);
+            display: flex; align-items: center; justify-content: center;
+            font-size: 40px; margin-bottom: 18px;
+            animation: popIn .4s cubic-bezier(.34,1.56,.64,1);
+        }
+
+        @keyframes popIn {
+            0% { transform: scale(0); opacity: 0; }
+            70% { transform: scale(1.15); opacity: 1; }
+            100% { transform: scale(1); }
+        }
+
+        .success__title { font-size: 17px; font-weight: 800; margin-bottom: 6px; }
+        .success__desc { font-size: 12.5px; color: var(--muted); margin-bottom: 18px; }
+
+        .success__timebox {
+            background: var(--card);
+            border: 1px solid var(--line-soft);
+            border-radius: var(--r-lg);
+            padding: 14px 20px;
+            margin-bottom: 24px;
+            width: 100%; max-width: 280px;
+            box-shadow: var(--shadow-card);
+        }
+
+        .success__timebox-label { font-size: 11px; color: var(--faint); font-weight: 700; margin-bottom: 4px; }
+        .success__timebox-value { font-size: 18px; font-weight: 800; }
+
+        .btn--alt { background: var(--alt); color: #fff; max-width: 280px; box-shadow: var(--shadow-alt); }
+
+        .hidden { display: none !important; }
+
+        .mode-tabs {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+        .mode-tab {
+            height: 40px;
+            border-radius: var(--r-md);
+            font-size: 13px;
+            font-weight: 800;
+            border: 1.5px solid var(--line);
+            background: var(--card);
+            color: var(--muted);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 6px;
+            transition: all .15s ease;
+        }
+        .mode-tab--active {
+            border-color: var(--brand);
+            background: var(--brand);
+            color: #fff;
+            box-shadow: var(--shadow-brand);
+        }
+
+        .gps-card {
+            margin-bottom: 12px;
+            background: var(--card);
+            border: 1.5px solid var(--line-soft);
+            border-radius: var(--r-lg);
+            padding: 11px 12px;
+            box-shadow: var(--shadow-card);
+        }
+        .gps-card--ok { border-color: var(--ok); background: var(--ok-soft); }
+        .gps-card--err { border-color: var(--bad-line); background: var(--bad-soft); }
+        .gps-card__head {
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            font-size: 12.5px; font-weight: 800;
+        }
+        .gps-card__btn {
+            font-size: 11.5px; font-weight: 700; padding: 5px 9px; border-radius: var(--r-sm);
+            background: var(--surface); border: 1px solid var(--line-soft); color: var(--ink); flex-shrink: 0;
+        }
+        .gps-card__meta { margin-top: 4px; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+        .gps-card__link { display: inline-block; margin-top: 4px; font-size: 12px; font-weight: 700; color: var(--brand-dark); text-decoration: underline; }
+    </style>
+  <link rel="icon" type="image/jpeg" href="/logo-adsup.jpg" />
+  <link rel="apple-touch-icon" href="/logo-adsup.jpg" />
+  <script src="/adsup-brand.js" defer></script>
+</head>
+
+<body>
+    <div class="app">
+
+        <!-- Hồ sơ nhân viên + giờ hệ thống -->
+        <div class="topbar">
+            <div class="avatar" id="avatarInit">?</div>
+            <div>
+                <div class="topbar__name"><span id="userName">Đang tải thông tin...</span> <span id="tgName" style="color:var(--faint); font-weight:600;"></span></div>
+                <div class="topbar__role" id="userRole">---</div>
+            </div>
+            <div class="topbar__clock">
+                <div class="topbar__time" id="liveClock">--:--:--</div>
+                <div class="topbar__date" id="liveDate">--/--/----</div>
+            </div>
+        </div>
+
+        <!-- Thân -->
+        <div class="body">
+            <div class="mode-tabs" role="tablist" aria-label="Chọn Check-in hoặc Check-out">
+                <button type="button" class="mode-tab mode-tab--active" id="tabCheckinBtn">📹 Check-in</button>
+                <button type="button" class="mode-tab" id="tabCheckoutBtn">📸 Check-out</button>
+            </div>
+            <div class="gps-card" id="gpsCard">
+                <div class="gps-card__head">
+                    <span id="gpsTitle">Vị trí Google Maps (Bắt buộc)</span>
+                    <button type="button" class="gps-card__btn" id="btnRefreshGps">Cập nhật GPS</button>
+                </div>
+                <div class="gps-card__meta" id="gpsStatusText">Đang lấy tọa độ GPS...</div>
+                <a class="gps-card__link hidden" id="gpsMapLink" href="#" target="_blank" rel="noopener noreferrer">Xem vị trí trên Google Maps</a>
+            </div>
+            <div class="section-label" id="sectionLabel">📹 ĐIỂM DANH CHECK-IN (BẮT BUỘC VIDEO)</div>
+
+            <!-- Vùng chọn ảnh / video -->
+            <div class="dropzone" id="uploadZone">
+                <div class="dropzone__icon" id="dropzoneIcon">📹</div>
+                <div class="dropzone__title" id="dropzoneTitle">Quay video hoặc chọn video từ thiết bị</div>
+                <div class="dropzone__desc" id="dropzoneDesc">Hỗ trợ MP4, MOV, WEBM... Dung lượng tối đa 200MB.<br>Quay video rõ mặt tại nơi làm việc.<br><span style="color:var(--bad, #dc2626); font-weight:700;">⚠️ Check-in bắt buộc phải gửi video (không nhận ảnh)</span></div>
+                <input type="file" id="videoFileInput" accept="video/*" class="hidden">
+            </div>
+
+            <!-- Xem trước -->
+            <div class="preview" id="previewBox">
+                <div class="preview__player">
+                    <video id="videoPreview" controls playsinline style="width:100%; display:none; max-height:260px; background:var(--camera-bg);"></video>
+                    <img id="imagePreview" alt="Xem trước ảnh" style="width:100%; display:none; max-height:260px; object-fit:contain; background:var(--camera-bg);" />
+                </div>
+                <div class="file-meta">
+                    <div class="file-meta__icon" id="fileMetaIcon">🎞️</div>
+                    <div style="flex:1; min-width:0;">
+                        <div class="file-meta__name" id="fileName">-</div>
+                        <div class="file-meta__size" id="fileSize">-</div>
+                    </div>
+                </div>
+                <button class="btn btn--ghost" id="changeFileBtn">🔄 Chọn tệp khác</button>
+            </div>
+
+            <!-- Cảnh báo lỗi -->
+            <div class="banner banner--bad" id="errorBox">
+                <span>⛔</span>
+                <span id="errorText"></span>
+            </div>
+
+            <div class="banner banner--warn banner--show" id="infoBanner">
+                <span>💡</span>
+                <span id="infoBannerText">Video check-in sẽ được lưu trữ bảo mật và dùng để xác thực chấm công. Điểm danh <b>Check-in bắt buộc phải quay video</b> (không nhận ảnh). Khi kết thúc ca, <b>Check-out</b> cho phép gửi cả ảnh hoặc video.</span>
+            </div>
+        </div>
+
+        <!-- Thanh dưới -->
+        <div class="footbar">
+            <button class="btn btn--brand" id="btnUpload" disabled>📤 Gửi Video Check-in</button>
+        </div>
+    </div>
+
+    <!-- Lớp phủ xử lý -->
+    <div class="overlay" id="loadingOverlay">
+        <div class="overlay__card">
+            <div class="spinner"></div>
+            <div class="overlay__title" id="loadingTitle">Đang tải video lên máy chủ...</div>
+            <div class="overlay__sub">Vui lòng không tắt ứng dụng</div>
+            <div class="progress-track">
+                <div class="progress-fill" id="uploadProgressBar"></div>
+            </div>
+            <div class="progress-pct" id="uploadPercentText">0%</div>
+        </div>
+    </div>
+
+    <!-- Màn hình thành công -->
+    <div class="success" id="successScreen">
+        <div class="success__icon">✓</div>
+        <div class="success__title" id="successTitle">Điểm danh thành công!</div>
+        <div class="success__desc" id="successDesc">Video của bạn đã được ghi nhận vào hệ thống.</div>
+        <div class="success__timebox">
+            <div class="success__timebox-label" id="successTypeLabel">GHI NHẬN LÚC</div>
+            <div class="success__timebox-value" id="successTime">--:--:-- · --/--/----</div>
+            <a class="gps-card__link hidden" id="successMapLink" href="#" target="_blank" rel="noopener noreferrer" style="margin-top:8px;">Xem vị trí Google Maps</a>
+        </div>
+        <button class="btn btn--alt" onclick="closeWebApp()">Đóng cửa sổ</button>
+    </div>
+
+    <script>
+        const tg = window.Telegram ? window.Telegram.WebApp : null;
+        let initData = "";
+        let telegramId = "";
+        let telegramUsername = "";
+        let chatId = "";
+        let payloadTs = "";
+        let payloadSig = "";
+        let payloadAction = "checkin";
+        let selectedFile = null;
+        let isCheckoutMode = false;
+        let explicitModeFromUrl = '';
+        let currentLatitude = null;
+        let currentLongitude = null;
+        let currentAccuracy = null;
+        let isLocating = false;
+
+        function hasValidGps() {
+            return Number.isFinite(currentLatitude) && Number.isFinite(currentLongitude)
+                && !(currentLatitude === 0 && currentLongitude === 0);
+        }
+
+        function buildMapsUrl(lat, lng) {
+            return `https://maps.google.com/?q=${Number(lat).toFixed(6)},${Number(lng).toFixed(6)}`;
+        }
+
+        function updateUploadButtonState() {
+            const btnUpload = document.getElementById('btnUpload');
+            if (btnUpload) {
+                btnUpload.disabled = !(selectedFile && hasValidGps());
+            }
+        }
+
+        function renderGpsState(status, msg = '') {
+            const card = document.getElementById('gpsCard');
+            const statusEl = document.getElementById('gpsStatusText');
+            const mapLink = document.getElementById('gpsMapLink');
+            const refreshBtn = document.getElementById('btnRefreshGps');
+            if (!card || !statusEl || !mapLink) return;
+
+            card.classList.remove('gps-card--ok', 'gps-card--err');
+            if (status === 'loading') {
+                if (refreshBtn) refreshBtn.disabled = true;
+                statusEl.textContent = 'Đang xác định tọa độ GPS hiện tại...';
+                mapLink.classList.add('hidden');
+            } else if (status === 'success' && hasValidGps()) {
+                if (refreshBtn) refreshBtn.disabled = false;
+                card.classList.add('gps-card--ok');
+                const accTxt = Number.isFinite(currentAccuracy) ? ` · Sai số ±${Math.round(currentAccuracy)}m` : '';
+                statusEl.textContent = `Đã khóa vị trí: ${currentLatitude.toFixed(5)}, ${currentLongitude.toFixed(5)}${accTxt}`;
+                mapLink.href = buildMapsUrl(currentLatitude, currentLongitude);
+                mapLink.classList.remove('hidden');
+            } else {
+                if (refreshBtn) refreshBtn.disabled = false;
+                card.classList.add('gps-card--err');
+                statusEl.textContent = `${msg || 'Không lấy được vị trí GPS.'} Bắt buộc bật định vị (GPS) mới có thể Check-in / Check-out.`;
+                mapLink.classList.add('hidden');
+            }
+            updateUploadButtonState();
+        }
+
+        function requestGpsLocation() {
+            if (isLocating) return;
+            isLocating = true;
+            renderGpsState('loading');
+
+            const onOk = (lat, lng, acc = null) => {
+                currentLatitude = Number(lat);
+                currentLongitude = Number(lng);
+                currentAccuracy = acc !== null && acc !== undefined && Number.isFinite(Number(acc)) ? Number(acc) : null;
+                isLocating = false;
+                renderGpsState('success');
+            };
+
+            const onFail = (msg) => {
+                isLocating = false;
+                renderGpsState('error', msg);
+            };
+
+            const html5Fallback = () => {
+                if (!navigator.geolocation) {
+                    onFail('Thiết bị không hỗ trợ định vị GPS.');
+                    return;
+                }
+                navigator.geolocation.getCurrentPosition(
+                    (pos) => onOk(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy),
+                    (err) => {
+                        let msg = 'Chưa cấp quyền vị trí GPS.';
+                        if (err && err.code === 1) msg = 'Bạn đã từ chối quyền vị trí.';
+                        else if (err && err.code === 2) msg = 'Không bắt được tín hiệu GPS.';
+                        else if (err && err.code === 3) msg = 'Hết thời gian chờ tín hiệu GPS.';
+                        onFail(msg);
+                    },
+                    { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 }
+                );
+            };
+
+            const lm = tg && tg.LocationManager ? tg.LocationManager : null;
+            if (lm) {
+                try {
+                    const fetchViaLm = () => {
+                        if (lm.isLocationAvailable) {
+                            lm.getLocation((loc) => {
+                                if (loc && loc.latitude != null && loc.longitude != null) {
+                                    onOk(loc.latitude, loc.longitude, loc.horizontal_accuracy);
+                                } else {
+                                    html5Fallback();
+                                }
+                            });
+                            return;
+                        }
+                        html5Fallback();
+                    };
+                    if (!lm.isInited) lm.init(fetchViaLm);
+                    else fetchViaLm();
+                    return;
+                } catch (_) { /* fallback HTML5 */ }
+            }
+            html5Fallback();
+        }
+
+        function applyModeUi(isCheckout) {
+            isCheckoutMode = Boolean(isCheckout);
+            payloadAction = isCheckoutMode ? 'checkout' : 'checkin';
+            const tabIn = document.getElementById('tabCheckinBtn');
+            const tabOut = document.getElementById('tabCheckoutBtn');
+            if (tabIn) tabIn.classList.toggle('mode-tab--active', !isCheckoutMode);
+            if (tabOut) tabOut.classList.toggle('mode-tab--active', isCheckoutMode);
+
+            const sectionLabel = document.getElementById('sectionLabel');
+            const dropzoneIcon = document.getElementById('dropzoneIcon');
+            const dropzoneTitle = document.getElementById('dropzoneTitle');
+            const dropzoneDesc = document.getElementById('dropzoneDesc');
+            const videoFileInput = document.getElementById('videoFileInput');
+            const infoBannerText = document.getElementById('infoBannerText');
+            const btnUpload = document.getElementById('btnUpload');
+
+            if (isCheckoutMode) {
+                if (sectionLabel) sectionLabel.textContent = '📸 CHECK-OUT (ẢNH / VIDEO)';
+                if (dropzoneIcon) dropzoneIcon.textContent = '📸';
+                if (dropzoneTitle) dropzoneTitle.textContent = 'Chụp ảnh hoặc quay video từ thiết bị';
+                if (dropzoneDesc) {
+                    dropzoneDesc.innerHTML = 'Hỗ trợ JPG, PNG, MP4, MOV, WEBM... Dung lượng tối đa 200MB.<br>Chụp ảnh hoặc quay video rõ mặt khi kết thúc ca làm việc.<br><span style="color:var(--brand); font-weight:700;">Check-out độc lập (không bắt buộc đã Check-in trước đó)</span>';
+                }
+                if (videoFileInput) videoFileInput.accept = 'image/*,video/*';
+                if (infoBannerText) {
+                    infoBannerText.innerHTML = 'Hệ thống ghi nhận <b>Check-out độc lập</b> khi bạn gửi ảnh hoặc video (không bắt buộc phải trùng hay đã check-in trước đó).';
+                }
+                if (btnUpload) btnUpload.textContent = '📤 Gửi Ảnh / Video Check-out';
+            } else {
+                if (sectionLabel) sectionLabel.textContent = '📹 ĐIỂM DANH CHECK-IN (BẮT BUỘC VIDEO)';
+                if (dropzoneIcon) dropzoneIcon.textContent = '📹';
+                if (dropzoneTitle) dropzoneTitle.textContent = 'Quay video hoặc chọn video từ thiết bị';
+                if (dropzoneDesc) {
+                    dropzoneDesc.innerHTML = 'Hỗ trợ MP4, MOV, WEBM... Dung lượng tối đa 200MB.<br>Quay video rõ mặt tại nơi làm việc.<br><span style="color:var(--bad, #dc2626); font-weight:700;">⚠️ Check-in bắt buộc phải gửi video (không nhận ảnh)</span>';
+                }
+                if (videoFileInput) videoFileInput.accept = 'video/*';
+                if (infoBannerText) {
+                    infoBannerText.innerHTML = 'Video check-in sẽ được lưu trữ bảo mật và dùng để xác thực chấm công. Điểm danh <b>Check-in bắt buộc phải quay video</b> (không nhận ảnh). Khi kết thúc ca, bấm <b>Check-out</b> để gửi ảnh hoặc video.';
+                }
+                if (btnUpload) btnUpload.textContent = '📤 Gửi Video Check-in';
+            }
+
+            if (selectedFile && !isCheckoutMode) {
+                const isImage = selectedFile.type ? selectedFile.type.startsWith('image/') : /\.(jpg|jpeg|png|webp|gif|bmp|heic)$/i.test(selectedFile.name);
+                if (isImage) resetFileSelection();
+            }
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            if (tg) {
+                tg.ready();
+                tg.expand();
+                initData = tg.initData || "";
+            }
+
+            if (tg && tg.initDataUnsafe && tg.initDataUnsafe.user) {
+                const user = tg.initDataUnsafe.user;
+                telegramId = user.id;
+                telegramUsername = user.username || user.first_name;
+                document.getElementById('tgName').textContent = `@${telegramUsername}`;
+
+                let startParam = tg.initDataUnsafe.start_param;
+                if (startParam) {
+                    const parts = startParam.split('_');
+                    if (parts.length >= 4) {
+                        payloadAction = parts[0];
+                        chatId = parts[1];
+                        payloadTs = parts[2];
+                        payloadSig = parts[3];
+                    } else {
+                        chatId = startParam.replace('checkin_', '');
+                    }
+                }
+
+                    if (!chatId) {
+                    const urlParams = new URLSearchParams(window.location.search);
+                    chatId = urlParams.get('chat_id') || "";
+                    payloadTs = urlParams.get('ts') || "";
+                    payloadSig = urlParams.get('sig') || "";
+                    payloadAction = urlParams.get('action') || "";
+                }
+            } else {
+                const urlParams = new URLSearchParams(window.location.search);
+                chatId = urlParams.get('chat_id') || "";
+                payloadTs = urlParams.get('ts') || "";
+                payloadSig = urlParams.get('sig') || "";
+                payloadAction = urlParams.get('action') || "";
+            }
+
+            const lowerAct = String(payloadAction || '').toLowerCase();
+            if (lowerAct === 'checkout' || lowerAct === 'checkin') {
+                explicitModeFromUrl = lowerAct;
+            }
+            if (!payloadAction) payloadAction = 'checkin';
+            applyModeUi(explicitModeFromUrl === 'checkout');
+
+            const tabIn = document.getElementById('tabCheckinBtn');
+            const tabOut = document.getElementById('tabCheckoutBtn');
+            const btnRefreshGps = document.getElementById('btnRefreshGps');
+            if (tabIn) tabIn.addEventListener('click', () => { explicitModeFromUrl = 'checkin'; applyModeUi(false); });
+            if (tabOut) tabOut.addEventListener('click', () => { explicitModeFromUrl = 'checkout'; applyModeUi(true); });
+            if (btnRefreshGps) btnRefreshGps.addEventListener('click', () => requestGpsLocation());
+
+            requestGpsLocation();
+            loadUserProfile();
+            updateClock();
+            setInterval(updateClock, 1000);
+        });
+
+        function loadUserProfile() {
+            fetch(`/api/timekeep/schedule/data?chat_id=${chatId}&action=${payloadAction}&ts=${payloadTs}&sig=${payloadSig}`, {
+                headers: {
+                    'x-telegram-init-data': initData
+                }
+            })
+                .then(res => res.json())
+                .then(res => {
+                    if (res.success && res.user) {
+                        document.getElementById('userName').textContent = res.user.full_name;
+                        document.getElementById('userRole').textContent = res.user.role || 'Nhân viên';
+                        document.getElementById('avatarInit').textContent = (res.user.full_name || '?').charAt(0).toUpperCase();
+
+                        if (explicitModeFromUrl === 'checkout') {
+                            applyModeUi(true);
+                        } else if (explicitModeFromUrl === 'checkin') {
+                            applyModeUi(false);
+                        } else {
+                            applyModeUi(Boolean(res.has_checkin_today));
+                        }
+                    } else {
+                        showAlert('Vui lòng đăng ký tài khoản chấm công trước!');
+                    }
+                })
+                .catch(err => {
+                    console.error(err);
+                });
+        }
+
+        // Giờ thiết bị thật — không phải giá trị cố định
+        function updateClock() {
+            const now = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            document.getElementById('liveClock').textContent =
+                `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+            document.getElementById('liveDate').textContent =
+                `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
+        }
+
+        const uploadZone = document.getElementById('uploadZone');
+        const videoFileInput = document.getElementById('videoFileInput');
+
+        uploadZone.addEventListener('click', () => videoFileInput.click());
+        videoFileInput.addEventListener('change', onFileSelected);
+
+        ['dragenter', 'dragover'].forEach(evt => {
+            uploadZone.addEventListener(evt, (e) => {
+                e.preventDefault();
+                uploadZone.classList.add('dropzone--drag');
+            });
+        });
+
+        ['dragleave', 'drop'].forEach(evt => {
+            uploadZone.addEventListener(evt, (e) => {
+                e.preventDefault();
+                uploadZone.classList.remove('dropzone--drag');
+            });
+        });
+
+        uploadZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            const file = e.dataTransfer.files && e.dataTransfer.files[0];
+            if (file) {
+                videoFileInput.files = e.dataTransfer.files;
+                onFileSelected({ target: { files: e.dataTransfer.files } });
+            }
+        });
+
+        document.getElementById('changeFileBtn').addEventListener('click', () => {
+            resetFileSelection();
+        });
+
+        function resetFileSelection() {
+            selectedFile = null;
+            videoFileInput.value = '';
+            const videoPreview = document.getElementById('videoPreview');
+            const imagePreview = document.getElementById('imagePreview');
+            if (videoPreview) { videoPreview.src = ''; videoPreview.style.display = 'none'; }
+            if (imagePreview) { imagePreview.src = ''; imagePreview.style.display = 'none'; }
+            document.getElementById('previewBox').classList.remove('preview--show');
+            uploadZone.style.display = 'block';
+            updateUploadButtonState();
+            hideError();
+        }
+
+        function onFileSelected(event) {
+            const files = event.target.files;
+            if (!files || files.length === 0) return;
+
+            selectedFile = files[0];
+            hideError();
+
+            // Display file info
+            document.getElementById('fileName').textContent = selectedFile.name;
+            const sizeInMB = (selectedFile.size / (1024 * 1024)).toFixed(1);
+            document.getElementById('fileSize').textContent = `${sizeInMB} MB`;
+
+            const isImage = selectedFile.type ? selectedFile.type.startsWith('image/') : /\.(jpg|jpeg|png|webp|gif|bmp|heic)$/i.test(selectedFile.name);
+
+            if (!isCheckoutMode && isImage) {
+                showError('Điểm danh Check-in bắt buộc phải gửi video, không nhận ảnh! Vui lòng quay video để thực hiện check-in.');
+                resetFileSelection();
+                return;
+            }
+
+            const videoPreview = document.getElementById('videoPreview');
+            const imagePreview = document.getElementById('imagePreview');
+            const fileMetaIcon = document.getElementById('fileMetaIcon');
+            const fileURL = URL.createObjectURL(selectedFile);
+
+            if (isImage) {
+                videoPreview.style.display = 'none';
+                videoPreview.src = '';
+                imagePreview.style.display = 'block';
+                imagePreview.src = fileURL;
+                if (fileMetaIcon) fileMetaIcon.textContent = '🖼️';
+            } else {
+                imagePreview.style.display = 'none';
+                imagePreview.src = '';
+                videoPreview.style.display = 'block';
+                videoPreview.src = fileURL;
+                if (fileMetaIcon) fileMetaIcon.textContent = '🎞️';
+            }
+
+            uploadZone.style.display = 'none';
+            document.getElementById('previewBox').classList.add('preview--show');
+
+            // Enable Upload Button only when GPS is also ready
+            updateUploadButtonState();
+            if (!hasValidGps()) requestGpsLocation();
+        }
+
+        document.getElementById('btnUpload').addEventListener('click', uploadVideo);
+
+        function uploadVideo() {
+            if (!selectedFile) return;
+
+            if (!hasValidGps()) {
+                showError('Bắt buộc bật định vị GPS (Google Maps) trước khi gửi Check-in / Check-out!');
+                requestGpsLocation();
+                return;
+            }
+
+            const isImage = selectedFile.type ? selectedFile.type.startsWith('image/') : /\.(jpg|jpeg|png|webp|gif|bmp|heic)$/i.test(selectedFile.name);
+            if (!isCheckoutMode && isImage) {
+                showError('Điểm danh Check-in bắt buộc phải gửi video, không nhận ảnh! Vui lòng quay video để thực hiện check-in.');
+                return;
+            }
+
+            // Warn if file > 200MB
+            if (selectedFile.size > 200 * 1024 * 1024) {
+                showError('Dung lượng tệp vượt quá 200MB. Vui lòng chọn tệp nhỏ hơn!');
+                return;
+            }
+
+            const progressBar = document.getElementById('uploadProgressBar');
+            const percentText = document.getElementById('uploadPercentText');
+            const loadingTitle = document.getElementById('loadingTitle');
+            progressBar.style.width = '0%';
+            percentText.textContent = '0%';
+            loadingTitle.textContent = 'Đang tải tệp lên máy chủ...';
+            document.getElementById('loadingOverlay').classList.add('overlay--show');
+
+            const formData = new FormData();
+            formData.append('video_file', selectedFile);
+            formData.append('telegram_id', telegramId);
+            formData.append('chat_id', chatId);
+            formData.append('mode', isCheckoutMode ? 'checkout' : 'checkin');
+            formData.append('action', isCheckoutMode ? 'checkout' : 'checkin');
+            formData.append('latitude', String(currentLatitude));
+            formData.append('longitude', String(currentLongitude));
+            if (Number.isFinite(currentAccuracy)) formData.append('location_accuracy', String(currentAccuracy));
+            formData.append('ts', payloadTs);
+            formData.append('sig', payloadSig);
+
+            const xhr = new XMLHttpRequest();
+            xhr.open('POST', '/api/timekeep/checkin/save', true);
+
+            if (initData) {
+                xhr.setRequestHeader('x-telegram-init-data', initData);
+            }
+
+            // Tiến độ tải lên thật từ trình duyệt — không phải timer giả lập
+            xhr.upload.onprogress = function (e) {
+                if (e.lengthComputable) {
+                    const percent = Math.round((e.loaded / e.total) * 100);
+                    progressBar.style.width = percent + '%';
+                    percentText.textContent = percent + '%';
+                    if (percent >= 100) {
+                        loadingTitle.textContent = 'Đang xử lý và lưu trữ hồ sơ chấm công...';
+                    }
+                }
+            };
+
+            xhr.onload = function () {
+                document.getElementById('loadingOverlay').classList.remove('overlay--show');
+                if (xhr.status >= 200 && xhr.status < 300) {
+                    try {
+                        const data = JSON.parse(xhr.responseText);
+                        if (data.success) {
+                            if (data.isCheckout) {
+                                document.getElementById('successTitle').textContent = 'Check-out thành công!';
+                                document.getElementById('successDesc').textContent = 'Ảnh / video check-out của bạn đã được ghi nhận vào hệ thống.';
+                                document.getElementById('successTypeLabel').textContent = 'CHECK-OUT LÚC';
+                            } else {
+                                document.getElementById('successTitle').textContent = 'Check-in thành công!';
+                                document.getElementById('successDesc').textContent = 'Ảnh / video check-in của bạn đã được ghi nhận vào hệ thống.';
+                                document.getElementById('successTypeLabel').textContent = 'CHECK-IN LÚC';
+                            }
+                            document.getElementById('successTime').textContent = getCurrentTimeString();
+                            const successMapLink = document.getElementById('successMapLink');
+                            if (successMapLink) {
+                                const mUrl = data.googleMapsUrl || (hasValidGps() ? buildMapsUrl(currentLatitude, currentLongitude) : '');
+                                if (mUrl) {
+                                    successMapLink.href = mUrl;
+                                    successMapLink.classList.remove('hidden');
+                                }
+                            }
+                            document.getElementById('successScreen').classList.add('success--show');
+                        } else {
+                            showError(data.message || 'Lỗi khi tải tệp lên!');
+                        }
+                    } catch (err) {
+                        showError('Lỗi phản hồi từ máy chủ!');
+                    }
+                } else {
+                    try {
+                        const data = JSON.parse(xhr.responseText);
+                        showError(data.message || `Lỗi tải lên (${xhr.status})`);
+                    } catch (e) {
+                        showError(`Lỗi kết nối máy chủ (${xhr.status})!`);
+                    }
+                }
+            };
+
+            xhr.onerror = function () {
+                document.getElementById('loadingOverlay').classList.remove('overlay--show');
+                showError('Lỗi kết nối máy chủ!');
+            };
+
+            xhr.send(formData);
+        }
+
+        function getCurrentTimeString() {
+            const now = new Date();
+            const pad = n => String(n).padStart(2, '0');
+            return `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())} · ${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
+        }
+
+        function showError(msg) {
+            const errorBox = document.getElementById('errorBox');
+            document.getElementById('errorText').textContent = msg;
+            errorBox.classList.add('banner--show');
+        }
+
+        function hideError() {
+            document.getElementById('errorBox').classList.remove('banner--show');
+        }
+
+        // Giữ tương thích với các đoạn code cũ có thể gọi showAlert().
+        function showAlert(msg) {
+            showError(msg);
+        }
+
+        function closeWebApp() {
+            if (tg) {
+                tg.close();
+            }
+        }
+    </script>
+</body>
+
+</html>

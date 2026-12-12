@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="vi">
+
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+    <title>Đăng Ký Tài Khoản Chấm Công</title>
+
+    <!--
+      Token màu dùng chung với các Mini App khác (kho, check-in, nghỉ đột xuất) —
+      xem apps/bot/public/shared-ui/theme-tokens.css. Trang này KHÔNG khai lại
+      màu sắc riêng, chỉ khai layout.
+    -->
+    <link rel="stylesheet" href="/mini-app/shared-ui/theme-tokens.css">
+
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+
+    <style>
+        * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+        html, body { height: 100%; }
+
+        body {
+            margin: 0;
+            background: var(--bg);
+            color: var(--ink);
+            font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+            font-size: 15px;
+            line-height: 1.45;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        button, input, select { font: inherit; color: inherit; }
+        button { cursor: pointer; border: 0; background: none; }
+
+        .app {
+            max-width: 480px;
+            margin: 0 auto;
+            min-height: 100vh;
+            min-height: 100dvh;
+            display: flex;
+            flex-direction: column;
+            position: relative;
+        }
+
+        /* ---------- Thanh trên ---------- */
+
+        .topbar {
+            position: sticky; top: 0; z-index: 20;
+            background: var(--card-blur);
+            backdrop-filter: blur(10px);
+            border-bottom: 1px solid var(--line-soft);
+            padding: 16px 16px 14px;
+        }
+
+        .topbar__title { font-size: 17px; font-weight: 800; }
+        .topbar__sub { font-size: 12px; color: var(--faint); margin-top: 2px; }
+
+        /* ---------- Thân ---------- */
+
+        .body { flex: 1; overflow-y: auto; -webkit-overflow-scrolling: touch; padding: 16px 16px 24px; }
+
+        /* Thẻ nhận diện Telegram */
+        .tg-card {
+            background: var(--brand-soft);
+            border: 1px solid var(--brand-ring);
+            border-radius: var(--r-md);
+            padding: 12px 14px;
+            margin-bottom: 16px;
+            display: flex; align-items: center; gap: 12px;
+        }
+
+        .tg-card__icon {
+            width: 38px; height: 38px; flex-shrink: 0;
+            border-radius: var(--r-full);
+            background: var(--card);
+            display: flex; align-items: center; justify-content: center;
+            font-size: 18px;
+            box-shadow: var(--shadow-raised);
+        }
+
+        .tg-card__title {
+            font-size: 11px; font-weight: 800; color: var(--brand-dark);
+            text-transform: uppercase; letter-spacing: .02em; margin-bottom: 3px;
+        }
+
+        .tg-card__row { font-size: 12px; font-weight: 700; color: var(--ink); }
+
+        /* Form */
+        .field { margin-bottom: 16px; }
+
+        .field__label {
+            font-size: 12.5px; font-weight: 800; color: var(--ink);
+            margin-bottom: 7px;
+            display: flex; align-items: center; gap: 5px;
+        }
+
+        .field__required { color: var(--bad); }
+
+        .field-input, .field-select {
+            width: 100%;
+            padding: 11px 12px;
+            border: 1.5px solid var(--line-soft);
+            border-radius: var(--r-md);
+            font-size: 13.5px;
+            background: var(--card);
+            color: var(--ink);
+            outline: none;
+        }
+
+        .field-input:focus, .field-select:focus { border-color: var(--brand); }
+
+        .field-input--readonly {
+            background: var(--surface);
+            color: var(--muted);
+            cursor: not-allowed;
+            display: flex; align-items: center; gap: 8px;
+            font-weight: 700;
+        }
+
+        .field__hint { font-size: 11px; color: var(--faint); margin-top: 5px; line-height: 1.5; }
+
+        /* Banner lỗi */
+        .banner {
+            display: none;
+            background: var(--bad-soft);
+            border: 1px solid var(--bad-line);
+            border-radius: var(--r-md);
+            padding: 11px 12px;
+            color: var(--bad-dark);
+            font-size: 12px; line-height: 1.5;
+            align-items: flex-start; gap: 8px;
+            margin-bottom: 16px;
+        }
+        .banner.show { display: flex; }
+
+        /* ---------- Chân trang ---------- */
+
+        .footbar {
+            padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
+            border-top: 1px solid var(--line-soft);
+            background: var(--surface);
+        }
+
+        .btn {
+            width: 100%; height: 48px;
+            border-radius: var(--r-md);
+            font-size: 15px; font-weight: 800;
+            display: flex; align-items: center; justify-content: center; gap: 6px;
+        }
+
+        .btn--brand { background: var(--brand); color: #fff; box-shadow: var(--shadow-brand); }
+        .btn--brand:disabled { opacity: .5; cursor: not-allowed; box-shadow: none; }
+
+        .shake { animation: shakeAnim .4s ease; }
+        @keyframes shakeAnim {
+            0%, 100% { transform: translateX(0); }
+            20% { transform: translateX(-6px); }
+            40% { transform: translateX(6px); }
+            60% { transform: translateX(-4px); }
+            80% { transform: translateX(4px); }
+        }
+
+        .spinner-inline {
+            width: 16px; height: 16px;
+            border: 2.5px solid rgba(255,255,255,.4);
+            border-top-color: #fff;
+            border-radius: var(--r-full);
+            animation: spin .7s linear infinite;
+        }
+        @keyframes spin { to { transform: rotate(360deg); } }
+
+        /* ---------- Chặn khi mở ngoài Telegram ---------- */
+
+        .tg-blocker {
+            position: fixed; inset: 0;
+            background: var(--alt);
+            display: none;
+            flex-direction: column; align-items: center; justify-content: center;
+            z-index: 300; padding: 30px 24px; text-align: center; color: #fff;
+        }
+        .tg-blocker.show { display: flex; }
+
+        .tg-blocker__icon { font-size: 52px; margin-bottom: 18px; }
+        .tg-blocker__title { font-size: 18px; font-weight: 800; margin-bottom: 10px; }
+        .tg-blocker__desc { font-size: 13px; color: #94a3b8; line-height: 1.7; max-width: 300px; }
+
+        /* ---------- Màn hình thành công ---------- */
+
+        .success-overlay {
+            position: fixed; inset: 0;
+            background: var(--bg);
+            display: none;
+            flex-direction: column; align-items: center; justify-content: center;
+            z-index: 200; padding: 30px 24px; text-align: center;
+        }
+        .success-overlay.show { display: flex; }
+
+        .success-icon {
+            width: 78px; height: 78px; border-radius: var(--r-full);
+            background: var(--ok-soft); color: var(--ok);
+            display: flex; align-items: center; justify-content: center;
+            font-size: 42px; margin-bottom: 18px;
+            animation: popIn .45s cubic-bezier(.34,1.56,.64,1);
+        }
+        @keyframes popIn {
+            0% { transform: scale(0); opacity: 0; }
+            70% { transform: scale(1.15); opacity: 1; }
+            100% { transform: scale(1); }
+        }
+
+        .success-title { font-size: 17px; font-weight: 800; margin-bottom: 8px; }
+        .success-desc { font-size: 12.5px; color: var(--muted); line-height: 1.6; margin-bottom: 22px; max-width: 300px; }
+
+        .success-close-btn {
+            width: 100%; max-width: 280px; height: 48px;
+            border-radius: var(--r-md);
+            background: var(--brand); color: #fff;
+            font-size: 14px; font-weight: 700;
+            box-shadow: var(--shadow-brand);
+        }
+    </style>
+  <link rel="icon" type="image/jpeg" href="/logo-adsup.jpg" />
+  <link rel="apple-touch-icon" href="/logo-adsup.jpg" />
+  <script src="/adsup-brand.js" defer></script>
+</head>
+
+<body>
+    <div class="app">
+
+        <!-- Thanh trên -->
+        <div class="topbar">
+            <div class="topbar__title">Đăng ký tài khoản hệ thống</div>
+            <div class="topbar__sub">Liên kết Telegram với hồ sơ nhân sự</div>
+        </div>
+
+        <!-- Thân -->
+        <div class="body">
+
+            <!-- Thẻ Telegram đã nhận diện -->
+            <div class="tg-card" id="tgCard">
+                <div class="tg-card__icon">📱</div>
+                <div>
+                    <div class="tg-card__title">Đã xác thực qua Telegram</div>
+                    <div class="tg-card__row" id="tgInfoRow">Đang tải...</div>
+                </div>
+            </div>
+
+            <div class="banner" id="errorBanner">⛔ <span id="errorText"></span></div>
+
+            <div class="field">
+                <div class="field__label">👤 Họ và tên <span class="field__required">*</span></div>
+                <input type="text" class="field-input" id="fullName" placeholder="Nhập họ và tên đầy đủ...">
+            </div>
+
+            <div class="field">
+                <div class="field__label">💼 Vị trí / Chức vụ <span class="field__required">*</span></div>
+                <select class="field-select" id="role">
+                    <option value="" disabled selected>-- Chọn chức vụ của bạn --</option>
+                    <option value="Quản lý">Quản lý</option>
+                    <option value="Quản lý kho">Quản lý kho</option>
+                    <option value="Kế toán">Kế toán</option>
+                    <option value="Telesale">Telesale</option>
+                    <option value="Sales">Sales</option>
+                    <option value="Nhân viên thị trường">Nhân viên thị trường</option>
+                    <option value="Kỹ thuật viên">Kỹ thuật viên</option>
+                    <option value="Chăm sóc khách hàng">Chăm sóc khách hàng</option>
+                    <option value="Marketing">Marketing</option>
+                    <option value="Bộ phận khác">Bộ phận khác</option>
+                </select>
+            </div>
+
+            <div class="field" id="groupField" style="display:none;">
+                <div class="field__label">🏢 Nhóm làm việc đăng ký</div>
+                <div class="field-input field-input--readonly">
+                    <span>🔒</span>
+                    <span id="groupDisplayName">-</span>
+                </div>
+                <div class="field__hint">Nhóm được tự động nhận diện từ link mời Telegram, không thể chỉnh sửa.</div>
+            </div>
+        </div>
+
+        <!-- Chân trang -->
+        <div class="footbar">
+            <button class="btn btn--brand" id="btnSubmit" disabled>Gửi đăng ký</button>
+        </div>
+    </div>
+
+    <!-- Chặn khi mở ngoài Telegram -->
+    <div class="tg-blocker" id="tgBlocker">
+        <div class="tg-blocker__icon">🔐</div>
+        <div class="tg-blocker__title">Truy cập không hợp lệ</div>
+        <div class="tg-blocker__desc">
+            Vì lý do bảo mật, chức năng đăng ký tài khoản chỉ hoạt động khi mở trực tiếp từ ứng dụng Telegram Mini App. Vui lòng quay lại nhóm Telegram của bạn và bấm vào nút Mở App.
+        </div>
+    </div>
+
+    <!-- Màn hình thành công -->
+    <div class="success-overlay" id="successOverlay">
+        <div class="success-icon">✓</div>
+        <div class="success-title" id="successTitle">Đã gửi yêu cầu!</div>
+        <div class="success-desc" id="successMessage">Tài khoản của bạn đã được đăng ký với hệ thống.</div>
+        <button class="success-close-btn" id="finishBtn">Hoàn thành</button>
+    </div>
+
+    <script>
+        let tg = null;
+        try {
+            if (window.Telegram && window.Telegram.WebApp) {
+                tg = window.Telegram.WebApp;
+                tg.expand();
+                tg.ready();
+            }
+        } catch (e) {
+            console.error('Lỗi khởi tạo Telegram WebApp:', e);
+        }
+
+        let initData = "";
+        let telegramId = "";
+        let telegramUsername = "";
+        let telegramGroupId = "";
+        let payloadAction = "";
+        let payloadTs = "";
+        let payloadSig = "";
+
+        const fullNameInput = document.getElementById('fullName');
+        const roleSelect = document.getElementById('role');
+        const btnSubmit = document.getElementById('btnSubmit');
+        const errorBanner = document.getElementById('errorBanner');
+        const errorText = document.getElementById('errorText');
+
+        function validateForm() {
+            const valid = fullNameInput.value.trim().length > 0 && roleSelect.value !== "";
+            btnSubmit.disabled = !valid;
+        }
+
+        fullNameInput.addEventListener('input', () => { hideError(); validateForm(); });
+        roleSelect.addEventListener('change', () => { hideError(); validateForm(); });
+
+        function showError(msg) {
+            errorText.textContent = msg;
+            errorBanner.classList.add('show');
+        }
+        function hideError() {
+            errorBanner.classList.remove('show');
+        }
+
+        document.addEventListener('DOMContentLoaded', () => {
+            if (tg && tg.initData) {
+                initData = tg.initData;
+            }
+
+            if (!initData || !tg || !tg.initDataUnsafe || !tg.initDataUnsafe.user) {
+                document.getElementById('tgBlocker').classList.add('show');
+                btnSubmit.disabled = true;
+                return;
+            }
+
+            const user = tg.initDataUnsafe.user;
+            telegramId = user.id;
+            telegramUsername = user.username || '';
+            document.getElementById('tgInfoRow').textContent =
+                `@${user.username || user.first_name} (ID: ${user.id})`;
+
+            let groupId = '';
+            const startParam = tg.initDataUnsafe.start_param;
+            if (startParam) {
+                const parts = startParam.split('_');
+                if (parts.length >= 4) {
+                    payloadAction = parts[0];
+                    groupId = parts[1];
+                    payloadTs = parts[2];
+                    payloadSig = parts[3];
+                } else if (startParam.startsWith('reg_')) {
+                    groupId = parts[1];
+                }
+            }
+
+            if (!groupId) {
+                const urlParams = new URLSearchParams(window.location.search);
+                groupId = urlParams.get('chat_id') || "";
+                payloadAction = urlParams.get('action') || "register";
+                payloadTs = urlParams.get('ts') || "";
+                payloadSig = urlParams.get('sig') || "";
+            }
+
+            if (groupId) {
+                telegramGroupId = groupId;
+                document.getElementById('groupField').style.display = 'block';
+                document.getElementById('groupDisplayName').textContent = `Nhóm ID: ${groupId}`;
+            }
+
+            async function loadRegistrationRoles() {
+                try {
+                    const res = await fetch(`/api/timekeep/registration-roles?_t=${Date.now()}`, {
+                        headers: { 'x-telegram-init-data': initData },
+                        cache: 'no-store'
+                    });
+                    if (!res.ok) return;
+                    const data = await res.json();
+                    if (!data?.success || !Array.isArray(data.roles) || data.roles.length === 0) return;
+
+                    const previousValue = roleSelect.value;
+                    roleSelect.innerHTML = '';
+                    const placeholder = document.createElement('option');
+                    placeholder.value = '';
+                    placeholder.disabled = true;
+                    placeholder.selected = true;
+                    placeholder.textContent = '-- Chọn chức vụ của bạn --';
+                    roleSelect.appendChild(placeholder);
+
+                    for (const roleName of data.roles) {
+                        const opt = document.createElement('option');
+                        opt.value = roleName;
+                        opt.textContent = roleName;
+                        if (roleName === previousValue) {
+                            opt.selected = true;
+                            placeholder.selected = false;
+                        }
+                        roleSelect.appendChild(opt);
+                    }
+                    validateForm();
+                } catch (err) {
+                    console.warn('Không tải được danh sách chức vụ động, dùng danh sách mặc định:', err);
+                }
+            }
+
+            loadRegistrationRoles();
+            validateForm();
+        });
+
+        btnSubmit.addEventListener('click', function () {
+            if (this.disabled) return;
+
+            const fullName = fullNameInput.value.trim();
+            const role = roleSelect.value;
+
+            if (!fullName || !role) {
+                showError('Vui lòng điền đầy đủ các trường thông tin!');
+                this.classList.add('shake');
+                setTimeout(() => this.classList.remove('shake'), 400);
+                return;
+            }
+
+            hideError();
+            this.disabled = true;
+            const originalText = this.innerHTML;
+            this.innerHTML = '<span class="spinner-inline"></span> Đang xử lý...';
+
+            fetch('/api/timekeep/register', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'x-telegram-init-data': initData
+                },
+                body: JSON.stringify({
+                    telegram_id: telegramId,
+                    telegram_username: telegramUsername,
+                    full_name: fullName,
+                    role: role,
+                    telegram_group_id: telegramGroupId,
+                    action: payloadAction,
+                    ts: payloadTs,
+                    sig: payloadSig
+                })
+            })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success) {
+                        document.getElementById('successTitle').textContent = data.pending
+                            ? 'Đã gửi yêu cầu!'
+                            : 'Đăng ký thành công!';
+                        document.getElementById('successMessage').innerHTML =
+                            `${data.message || 'Tài khoản của bạn đã được đăng ký với hệ thống.'}<br><b>${fullName}</b> · ${role}`;
+                        document.getElementById('successOverlay').classList.add('show');
+                    } else {
+                        showError(data.message || 'Đã xảy ra lỗi khi đăng ký!');
+                        this.disabled = false;
+                        this.innerHTML = originalText;
+                        validateForm();
+                    }
+                })
+                .catch(err => {
+                    console.error(err);
+                    showError('Lỗi kết nối máy chủ! Vui lòng kiểm tra lại mạng.');
+                    this.disabled = false;
+                    this.innerHTML = originalText;
+                    validateForm();
+                });
+        });
+
+        document.getElementById('finishBtn').addEventListener('click', () => {
+            if (tg) tg.close();
+        });
+    </script>
+</body>
+
+</html>
