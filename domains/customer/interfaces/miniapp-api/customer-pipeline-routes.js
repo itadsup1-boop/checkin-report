@@ -128,6 +128,7 @@ export function registerCustomerPipelineRoutes({
     salesRepository,
     salesSheet,
     uploadCustomerMedia,
+    authenticateTelegramMiniApp,
     escapeHtml
 }) {
     if (!botApp || !pool) return;
@@ -481,6 +482,17 @@ export function registerCustomerPipelineRoutes({
         try {
             const recordId = req.params.id;
             const b = req.body || {};
+            if (String(b.chat_id) === HANDOVER_CHAT) {
+                let verified = false;
+                if (!Object.keys(req.query).length && ['customer', 'customeredit'].includes(b.action)) {
+                    await authenticateTelegramMiniApp(req, res, () => { verified = true; });
+                }
+                if (!verified) {
+                    for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
+                    if (!res.headersSent) res.status(403).json({ success: false, message: 'Mở lại form bàn giao từ nhóm 11.' });
+                    return;
+                }
+            }
             const curRes = await pool.query(
                 `SELECT cr.*, tg.telegram_group_id, tg.group_name, tg.sales_sheet_id, tg.sync_routing, tg.customer_drive_folder_id, tg.approval_settings
                  FROM public.customer_records cr
@@ -517,9 +529,11 @@ export function registerCustomerPipelineRoutes({
                 if (agRes.rows[0]) approvalGroupMeta = agRes.rows[0];
             }
             const hasRevenue = bill > 0 || paid > 0;
-            const isSalesAutoApprove = approvalGroupMeta?.approval_settings?.sales_approval !== 'MANUAL';
-            const nextApprovalStatus = (hasRevenue && isSalesAutoApprove) ? APPROVAL_STATUS.APPROVED : APPROVAL_STATUS.PENDING;
-            const autoApproverName = (hasRevenue && isSalesAutoApprove)
+            const autoHandover = String(b.chat_id) === HANDOVER_CHAT && String(cur.sync_routing?.handover_group_id) === HANDOVER_CHAT;
+            const isSalesAutoApprove = autoHandover || approvalGroupMeta?.approval_settings?.sales_approval !== 'MANUAL';
+            const approveNow = autoHandover || (hasRevenue && isSalesAutoApprove);
+            const nextApprovalStatus = approveNow ? APPROVAL_STATUS.APPROVED : APPROVAL_STATUS.PENDING;
+            const autoApproverName = approveNow
                 ? (String(b.consultant || cur.consultant || '').trim() || 'Tự động duyệt')
                 : null;
 

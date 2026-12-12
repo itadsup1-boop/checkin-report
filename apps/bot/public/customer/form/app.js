@@ -690,7 +690,7 @@ async function start(mode) {
         }
         syncDeleteBtnVisibility();
         if (reviewing) submitButton.disabled = !editingRecordId;
-        submitButton.textContent = reviewing ? 'Gửi yêu cầu sửa' : editingRecordId
+        submitButton.textContent = reviewing ? 'Lưu & đăng bàn giao' : editingRecordId
             ? 'Cập nhật xét duyệt'
             : 'GỬI BÁO CÁO XÉT DUYỆT';
         submitButton.style.flex = editingRecordId ? '1.15' : '1';
@@ -740,7 +740,7 @@ async function start(mode) {
                 input: editSearchInput
             }),
             field({
-                label: reviewing ? 'Chọn phiếu đã bàn giao. Quản trị viên hoặc chủ nhóm 11 sẽ duyệt yêu cầu.' : isDeleteEntry
+                label: reviewing ? 'Sửa sẽ tự duyệt và đăng lên nhóm. Xóa cần quản trị viên hoặc chủ nhóm 11 duyệt.' : isDeleteEntry
                     ? (canDeleteRecords
                         ? 'Chọn phiếu xét duyệt cần xóa — hệ thống gỡ khỏi báo cáo, xóa dòng Google Sheet & lưu lịch sử'
                         : 'Chọn phiếu xét duyệt của bạn cần xóa — yêu cầu sẽ gửi lên nhóm chờ Admin phê duyệt')
@@ -865,7 +865,7 @@ async function start(mode) {
             if (editingRecordId) {
                 if (reviewing) {
                     const data = await handoverRequest('edit', fields);
-                    replaceChildren(mount, successScreen({ title: 'Đã gửi yêu cầu sửa', description: data.message, onClose: closeApp }));
+                    replaceChildren(mount, successScreen({ title: 'Đã cập nhật bàn giao', description: data.message, onClose: closeApp }));
                     return;
                 }
                 const { chatId: cid, ts, sig, action: authAction } = getAuthParams();
@@ -904,6 +904,12 @@ async function start(mode) {
             if (selectedReceptionId) {
                 const fd = new FormData();
                 fd.append('chat_id', chatId);
+                if (handoverReview) {
+                    const { ts, sig } = getAuthParams();
+                    fd.append('ts', ts);
+                    fd.append('sig', sig);
+                    fd.append('action', action);
+                }
                 for (const [k, v] of Object.entries(fields)) {
                     if (v !== undefined && v !== null) fd.append(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
                 }
@@ -913,7 +919,8 @@ async function start(mode) {
                 const data = await sendCustomerForm(
                     `/api/customer/complete-handover/${encodeURIComponent(selectedReceptionId)}`,
                     fd,
-                    percent => overlay.set(percent)
+                    percent => overlay.set(percent),
+                    getInitData()
                 );
                 overlay.hide();
                 const sentNames = Array.isArray(data?.fanOut?.sentGroupNames) ? data.fanOut.sentGroupNames : [];

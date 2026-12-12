@@ -25,7 +25,7 @@ function editFields(cur, body) {
     return fields;
 }
 
-export function registerHandoverReview({ botApp, bot, pool, authenticateTelegramMiniApp, salesSheet }) {
+export function registerHandoverReview({ botApp, bot, pool, authenticateTelegramMiniApp, salesSheet, salesRepository }) {
     const repo = createHandoverRepository(pool, HANDOVER_CHAT);
     botApp.post('/api/customer/handover-review/:kind', authenticateTelegramMiniApp, async (req, res) => {
         const body = req.body;
@@ -65,19 +65,39 @@ export function registerHandoverReview({ botApp, bot, pool, authenticateTelegram
             const name = nameOf(req.telegramUser);
             const request = { handoverKey, chatId: HANDOVER_CHAT, kind, fields, changes, reason,
                 revision: cur.revision, uid: req.verifiedTelegramId, name };
-            const action = fields ? 'SỬA' : 'XÓA';
             const text = [
-                'YÊU CẦU ' + action + ' BÀN GIAO',
+                fields ? '✅ ĐÃ CẬP NHẬT BÀN GIAO · TỰ ĐỘNG DUYỆT' : 'YÊU CẦU XÓA BÀN GIAO',
                 'Người gửi: ' + name,
                 'Khách: ' + cur.customer_name + ' · ' + maskCustomerPhone(cur.phone),
                 'Dịch vụ: ' + (cur.service || '—') + ' · Thực thu: ' + Number(cur.paid_amount).toLocaleString('vi-VN') + 'đ',
                 ...changes.map(c => c.label + ': ' + c.before + ' → ' + c.after)
             ].join('\n');
             if (text.length > 3800) return fail(400, 'Nội dung quá dài. Hãy rút gọn ghi chú.');
+            if (fields) {
+                const result = await repo.decide(cur.id, handoverKey, true, { id: request.uid, name }, request);
+                if (!result?.record) return fail(409, 'Phiếu đã thay đổi hoặc đang chờ xóa. Hãy mở lại danh sách.');
+                const messages = ['Đã lưu và tự động duyệt thay đổi.'];
+                try {
+                    await bot.telegram.sendMessage(HANDOVER_CHAT, text);
+                    messages.push('Đã đăng vào nhóm 11.');
+                } catch {
+                    messages.push('Chưa đăng được thông báo vào nhóm 11.');
+                }
+                if (result.sheet && (result.row || fields.bill_amount || fields.paid_amount)) {
+                    try {
+                        const sync = await salesSheet.syncApprovedRecord(result.sheet, result.record);
+                        if (!sync?.synced) throw Error('Sheet unavailable');
+                        if (sync.rowNumber !== result.row) await salesRepository.markSalesSheetSynced(cur.id, sync.rowNumber);
+                    } catch {
+                        messages.push('Chưa xác nhận đồng bộ Google Sheet.');
+                    }
+                }
+                return res.json({ success: true, auto_approved: true, message: messages.join(' ') });
+            }
             if (!await repo.reserve(cur.id, request)) return fail(409, 'Phiếu đã thay đổi hoặc có yêu cầu chờ duyệt.');
             try {
                 await bot.telegram.sendMessage(HANDOVER_CHAT, text, { reply_markup: { inline_keyboard: [[
-                    { text: fields ? 'Duyệt sửa' : 'Duyệt xóa', callback_data: 'ho:y:' + cur.id + ':' + handoverKey },
+                    { text: 'Duyệt xóa', callback_data: 'ho:y:' + cur.id + ':' + handoverKey },
                     { text: 'Từ chối', callback_data: 'ho:n:' + cur.id + ':' + handoverKey }
                 ]] } });
             } catch {

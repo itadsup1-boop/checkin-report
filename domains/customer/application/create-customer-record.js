@@ -25,6 +25,7 @@ import {
 } from '../domain/sales-rules.js';
 import crypto from 'node:crypto';
 import { fanOutCustomerRecord } from './fanout-customer-record.js';
+import { HANDOVER_CHAT } from '../domain/handover-group.js';
 
 export function createCustomerRecordUseCase({
     repository, staffRepository, salesRepository, salesSheet, bot, pool, drive, sheet, notifier, moment, fs, escapeHtml, initializationJobs
@@ -84,7 +85,9 @@ export function createCustomerRecordUseCase({
             } catch { customFields = {}; }
         }
 
+        const autoHandover = String(tgGroupId) === HANDOVER_CHAT;
         const recordId = await repository.insertRecord({
+            autoHandover,
             groupId: groupRecord.id,
             employeeId: user.id,
             recordDate,
@@ -214,13 +217,13 @@ export function createCustomerRecordUseCase({
                     }
 
                     // Đồng bộ REALTIME ngay lập tức lên Google Sheet Doanh số + gửi thẻ xét duyệt
-                    if (tgGroupId && groupRecord.sales_sheet_id) {
-                        const isSalesAutoApprove = groupRecord?.approval_settings?.sales_approval !== 'MANUAL';
+                    if (tgGroupId && (groupRecord.sales_sheet_id || autoHandover)) {
+                        const isSalesAutoApprove = autoHandover || groupRecord?.approval_settings?.sales_approval !== 'MANUAL';
                         const initialStatus = isSalesAutoApprove
                             ? APPROVAL_STATUS.APPROVED
                             : APPROVAL_STATUS.PENDING;
                         const autoApproverName = user.full_name || 'Tự động duyệt';
-                        if (isSalesAutoApprove && typeof salesRepository?.markApproved === 'function') {
+                        if (!autoHandover && isSalesAutoApprove && typeof salesRepository?.markApproved === 'function') {
                             await salesRepository.markApproved(recordId, {
                                 approverTelegramId: telegramId,
                                 approverName: autoApproverName
@@ -327,6 +330,7 @@ export function createCustomerRecordUseCase({
                                 files,
                                 alreadyPostedInSourceGroup: true,
                                 alreadySentApprovalInSourceGroup: true,
+                                salesAutoApprove: autoHandover ? true : null,
                                 salesSheetRowNumber: syncRowNumber
                             }).catch(err => console.error('[FanOut Direct Save Error]:', err?.message || err));
                         }

@@ -59,9 +59,11 @@ export function createCustomerRepository({ pool }) {
               debt_amount, operator, warranty, drive_folder_link, media_urls,
               invoice_code, tour_type, doctor_name, nurse_ktv, tele_name,
               course_detail, funnel, commitment, debt_due_date,
-              payment_breakdown, revenue_splits, sales_note, custom_fields, approval_status)
+              payment_breakdown, revenue_splits, sales_note, custom_fields, approval_status, approved_at, approved_by_name)
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, NULL, NULL,
-                     $16, $17, $18, $19, $20, $21, $22, $23, $24, $25::jsonb, $26::jsonb, $27, $28::jsonb, 'PENDING')
+                     $16, $17, $18, $19, $20, $21, $22, $23, $24, $25::jsonb, $26::jsonb, $27, $28::jsonb,
+                     CASE WHEN $29 THEN 'APPROVED' ELSE 'PENDING' END,
+                     CASE WHEN $29 THEN NOW() END, CASE WHEN $29 THEN 'Tự động duyệt' END)
              RETURNING id`,
             [
                 record.groupId, record.employeeId, record.recordDate, record.consultant || '',
@@ -75,7 +77,7 @@ export function createCustomerRepository({ pool }) {
                 JSON.stringify(record.paymentBreakdown || {}),
                 JSON.stringify(record.revenueSplits || []),
                 record.salesNote || null,
-                JSON.stringify(record.customFields || {})
+                JSON.stringify(record.customFields || {}), Boolean(record.autoHandover)
             ]
         );
         return result.rows[0].id;

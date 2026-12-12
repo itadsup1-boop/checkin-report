@@ -94,8 +94,8 @@ export function registerCustomerModule({
     }
 
     registerCustomerRoutes({ botApp, authenticateTelegramMiniApp, uploadCustomerMedia, createCustomerRecord });
-    registerHandoverReview({ botApp, bot, pool, authenticateTelegramMiniApp, salesSheet });
-    registerCustomerPipelineRoutes({ botApp, pool, bot, notifier, drive, salesRepository, salesSheet, uploadCustomerMedia, escapeHtml });
+    registerHandoverReview({ botApp, bot, pool, authenticateTelegramMiniApp, salesSheet, salesRepository });
+    registerCustomerPipelineRoutes({ botApp, pool, bot, notifier, drive, salesRepository, salesSheet, uploadCustomerMedia, escapeHtml, authenticateTelegramMiniApp });
     registerCustomerMediaReply({ bot, getGroupRole, acceptTelegramMedia });
     registerCustomerSalesApproval({ bot, reviewCustomerSales, staffRepository, escapeHtml });
     registerSalesGroupButtons({ bot, pool, staffRepository, formRepository, salesRepository, salesSheet, reminderRepository, reconcileSheet, escapeHtml });

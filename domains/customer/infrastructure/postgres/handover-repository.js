@@ -59,13 +59,14 @@ export function createHandoverRepository(pool, chatId) {
         );
     }
 
-    async function decide(id, key, approve, actor) {
+    async function decide(id, key, approve, actor, directEdit = null) {
         const client = await pool.connect();
         try {
             await client.query('BEGIN');
             const cur = await find(id, client, true);
-            const request = cur?.pending_edit_payload;
-            if (!request || request.handoverKey !== key || request.chatId !== chatId) {
+            const request = directEdit || cur?.pending_edit_payload;
+            if (!cur || !request || request.handoverKey !== key || request.chatId !== chatId ||
+                (directEdit && (cur.pending_edit_payload || directEdit.kind !== 'edit'))) {
                 await client.query('ROLLBACK');
                 return null;
             }
@@ -84,6 +85,10 @@ export function createHandoverRepository(pool, chatId) {
                         values.push(value && typeof value === 'object' ? JSON.stringify(value) : value);
                         return field + ' = $' + values.length;
                     }).join(', ');
+                    if (directEdit) {
+                        values.push('Tự động duyệt');
+                        assignments += ", approval_status = 'APPROVED', approved_at = NOW(), approved_by_telegram_id = NULL, approved_by_name = $" + values.length;
+                    }
                 }
                 const result = await client.query(
                     `UPDATE public.customer_records SET ${assignments},
@@ -96,7 +101,7 @@ export function createHandoverRepository(pool, chatId) {
                     `INSERT INTO public.customer_record_edit_logs
                      (record_id, telegram_group_id, editor_telegram_id, editor_name, changes, before_snapshot, after_snapshot)
                      VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-                    [id, chatId, actor.id, (request.name + ' (duyệt: ' + actor.name + ')').slice(0, 255),
+                    [id, chatId, actor.id, (directEdit ? request.name : request.name + ' (duyệt: ' + actor.name + ')').slice(0, 255),
                         JSON.stringify(request.changes), JSON.stringify(snapshot(cur)),
                         JSON.stringify({ ...snapshot(record), deleted: deleting, requestedBy: request.uid })]
                 );
