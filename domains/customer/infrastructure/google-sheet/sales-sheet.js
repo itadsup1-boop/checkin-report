@@ -222,7 +222,7 @@ export function createCustomerSalesSheet({ getDocById }) {
         });
     }
 
-    async function clearSyncedRow(spreadsheetId, rowNumber) {
+    async function clearSyncedRow(spreadsheetId, rowNumber, expected = null) {
         const rn = Number(rowNumber || 0);
         if (!spreadsheetId || rn < FIRST_DATA_ROW_INDEX + 1) return { cleared: false };
         const doc = await getDocById(spreadsheetId);
@@ -235,6 +235,13 @@ export function createCustomerSalesSheet({ getDocById }) {
             const targetRow = rn - 1;
             const endCol = Math.min(sheet.columnCount, 60);
             await sheet.loadCells({ startRowIndex: targetRow, endRowIndex: targetRow + 1, startColumnIndex: 0, endColumnIndex: endCol });
+            if (expected) {
+                const name = String(sheet.getCell(targetRow, 2).value || '').trim();
+                const digits = value => String(value || '').replace(/\D/g, '').replace(/^0+/, '');
+                const phone = digits(sheet.getCell(targetRow, 3).value);
+                if (!name || name !== String(expected.customer_name || '').trim() ||
+                    !phone || phone !== digits(expected.phone)) return { cleared: false, mismatch: true };
+            }
             for (let c = 0; c < endCol; c++) {
                 const cell = sheet.getCell(targetRow, c);
                 if (!cell.formula) cell.value = null;

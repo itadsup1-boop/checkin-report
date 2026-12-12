@@ -540,7 +540,7 @@ async function start(mode) {
                 : '➕ Tạo báo cáo xét duyệt mới'),
             ...list.map(rec => h('option', { value: rec.id, disabled: reviewing && rec.pending },
                 reviewing && rec.pending ? '[Chờ duyệt] ' : '',
-                `${isDeleteEntry ? 'Xóa' : 'Sửa'}: ${String(rec.record_date || '').slice(5, 10)} · ${rec.customer_name}${rec.phone ? ` (${rec.phone})` : ''} · ${(Number(rec.paid_amount) || 0).toLocaleString('vi-VN')}đ`
+                `${String(rec.record_date || '').slice(0, 10)} · ${rec.customer_name} (${rec.phone || 'Chưa có SĐT'}) · ${rec.service || '—'} · ${(Number(rec.paid_amount) || 0).toLocaleString('vi-VN')}đ · #${rec.id.slice(0, 8)}`
             ))
         );
         if (keepSelectedId && list.some(r => r.id === keepSelectedId)) {
@@ -553,22 +553,17 @@ async function start(mode) {
     editSearchInput.addEventListener('input', () => {
         clearTimeout(editSearchTimer);
         const q = editSearchInput.value.trim();
-        if (reviewing) {
-            editSelect.value = '';
-            editSelect.dispatchEvent(new Event('change'));
-            populateEditSelect([]);
-        }
+        editSelect.value = '';
+        editSelect.dispatchEvent(new Event('change'));
+        recentRecords = [];
+        populateEditSelect([]);
         editSearchTimer = setTimeout(async () => {
             try {
                 const data = reviewing ? await handoverRequest('list', { q }) : await (await fetch(buildRecentUrl(q))).json();
                 if (editSearchInput.value.trim() !== q) return;
                 if (!data?.success || !Array.isArray(data.records)) return;
                 recentRecords = data.records;
-                populateEditSelect(recentRecords, editingRecordId || '');
-                if (q && recentRecords.length === 1 && !recentRecords[0].pending) {
-                    editSelect.value = recentRecords[0].id;
-                    editSelect.dispatchEvent(new Event('change'));
-                }
+                populateEditSelect(recentRecords);
             } catch (error) { if (reviewing) alert.show(error.message); }
         }, 280);
     });
@@ -594,6 +589,8 @@ async function start(mode) {
         class: 'btn btn-outline',
         style: { padding: '10px 14px', fontSize: '13px', flex: '0.7' }
     }, 'Hủy');
+    const deleteSummary = h('strong', { style: { display: 'block', marginBottom: '10px' } });
+    let deleteTarget = null;
     const deleteConfirmBox = h('div', {
         style: {
             display: 'none',
@@ -608,6 +605,7 @@ async function start(mode) {
             reviewing ? 'Gửi yêu cầu xóa bàn giao cho quản trị viên hoặc chủ nhóm duyệt?' : canDeleteRecords
                 ? 'Xác nhận xóa phiếu xét duyệt này? (Gỡ khỏi báo cáo & Google Sheet, có lưu lịch sử)'
                 : 'Gửi yêu cầu xóa phiếu xét duyệt này? (Cần Admin phê duyệt trên nhóm Telegram mới xóa)'),
+        deleteSummary,
         deleteReasonInput,
         h('div', { style: { display: 'flex', gap: '8px', marginTop: '8px' } }, confirmDeleteBtn, cancelDeleteBtn)
     );
@@ -629,7 +627,14 @@ async function start(mode) {
         deleteConfirmBox.style.display = 'none';
     });
     confirmDeleteBtn.addEventListener('click', async () => {
-        if (!editingRecordId) return;
+        const target = deleteTarget;
+        if (!target || target.id !== editingRecordId || target.id !== editSelect.value ||
+            !recentRecords.includes(target) || selectedReceptionId ||
+            info.inputs.customerName.value.trim() !== String(target.customer_name || '').trim() ||
+            info.inputs.phone.value.trim() !== String(target.phone || '').trim()) {
+            alert.show('Thông tin khách đã thay đổi. Chọn lại đúng phiếu trước khi xóa.');
+            return;
+        }
         alert.hide();
         confirmDeleteBtn.disabled = true;
         submitButton.disabled = true;
@@ -644,7 +649,7 @@ async function start(mode) {
             const initData = getInitData();
             const headers = { 'Content-Type': 'application/json' };
             if (initData) headers['x-telegram-init-data'] = initData;
-            const res = await fetch(`/api/customer/delete-record/${encodeURIComponent(editingRecordId)}`, {
+            const res = await fetch(`/api/customer/delete-record/${encodeURIComponent(target.id)}`, {
                 method: 'POST',
                 headers,
                 body: JSON.stringify({
@@ -653,6 +658,7 @@ async function start(mode) {
                     sig,
                     action: authAction || (isDeleteEntry ? 'customerdelete' : (isEditEntry ? 'customeredit' : 'customer')),
                     telegram_name: currentTgName || 'Quản trị viên',
+                    revision: target.revision,
                     reason: deleteReasonInput.value.trim()
                 })
             });
@@ -672,6 +678,9 @@ async function start(mode) {
     });
 
     const syncDeleteBtnVisibility = () => {
+        deleteTarget = recentRecords.find(r => r.id === editingRecordId && r.id === editSelect.value) || null;
+        const r = deleteTarget;
+        deleteSummary.textContent = r ? `#${r.id.slice(0, 8)} · ${String(r.record_date || '').slice(0, 10)} · ${r.customer_name} · ${r.phone || 'Chưa có SĐT'} · ${r.service || '—'} · Bill ${Number(r.bill_amount || 0).toLocaleString('vi-VN')}đ · Đã thu ${Number(r.paid_amount || 0).toLocaleString('vi-VN')}đ` : '';
         deleteReasonInput.value = '';
         if (isDeleteEntry) {
             openDeleteBtn.style.display = 'none';
@@ -689,7 +698,7 @@ async function start(mode) {
             if (rqSelect) rqSelect.value = '';
         }
         syncDeleteBtnVisibility();
-        if (reviewing) submitButton.disabled = !editingRecordId;
+        if (reviewing || isEditEntry || isDeleteEntry) submitButton.disabled = !editingRecordId;
         submitButton.textContent = reviewing ? 'Lưu & đăng bàn giao' : editingRecordId
             ? 'Cập nhật xét duyệt'
             : 'GỬI BÁO CÁO XÉT DUYỆT';
@@ -724,10 +733,8 @@ async function start(mode) {
             salesSplit.setValues(rec);
         }
     });
-    if (reviewing) {
-        editSelect.dispatchEvent(new Event('change'));
-    } else if ((isEditEntry || isDeleteEntry) && recentRecords.length > 0) {
-        editSelect.value = recentRecords[0].id;
+    if (reviewing || isEditEntry || isDeleteEntry) {
+        editSelect.value = '';
         editSelect.dispatchEvent(new Event('change'));
     }
     const editModeCard = (isEditEntry || isDeleteEntry || recentRecords.length > 0)
@@ -755,6 +762,10 @@ async function start(mode) {
     let receptionForwardToGroups = true;
 
     async function submit(event) {
+        if ((isEditEntry || isDeleteEntry) && !editingRecordId) {
+            event.preventDefault();
+            return;
+        }
         event.preventDefault();
         if (submitButton.disabled) return;
         if (reviewing && !editingRecordId) return;

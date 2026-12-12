@@ -59,7 +59,7 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
     if (typeof bot?.action !== 'function') return;
 
     // Admin / Quản trị viên duyệt hoặc từ chối yêu cầu Xóa phiếu xét duyệt
-    bot.action(/^cust_del_(approve|reject):([0-9a-f-]{36})$/i, async (ctx) => {
+    bot.action(/^cust_del_(approve|reject):([0-9a-f-]{36})(?::(\d+))?$/i, async (ctx) => {
         const decision = ctx.match[1];
         const recordId = ctx.match[2];
         const allowed = await isGroupOwnerOrAdmin(ctx, staffRepository);
@@ -70,7 +70,7 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
         try {
             if (!pool) return ctx.answerCbQuery('Thiếu kết nối dữ liệu.', { show_alert: true });
             const curRes = await pool.query(
-                `SELECT cr.*, tg.telegram_group_id, tg.sales_sheet_id, tg.sync_routing
+                `SELECT cr.*, cr.xmin::text AS version_id, tg.telegram_group_id, tg.sales_sheet_id, tg.sync_routing
                  FROM public.customer_records cr
                  JOIN public.telegram_groups tg ON tg.id = cr.group_id
                  WHERE cr.id = $1 LIMIT 1`,
@@ -82,6 +82,9 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
             }
 
             const reqMeta = cur.pending_edit_payload || {};
+            if (String(ctx.chat?.id) !== String(reqMeta.target_group_id) || !ctx.match[3] || ctx.match[3] !== cur.version_id) {
+                return ctx.answerCbQuery('Yêu cầu cũ hoặc phiếu đã thay đổi. Không xóa.', { show_alert: true });
+            }
             const requester = String(reqMeta.requested_by || cur.pending_edit_by || 'Nhân viên').trim();
             const reason = String(reqMeta.reason || '').trim();
             const oldText = ctx.callbackQuery?.message?.text || '';
@@ -90,8 +93,8 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
                 await pool.query(
                     `UPDATE public.customer_records
                      SET pending_edit_payload = NULL, pending_edit_by = NULL, pending_edit_at = NULL
-                     WHERE id = $1`,
-                    [recordId]
+                     WHERE id = $1 AND xmin::text = $2`,
+                    [recordId, cur.version_id]
                 );
                 await ctx.editMessageText(
                     `${escapeHtml(oldText)}\n\n<b>ĐÃ TỪ CHỐI YÊU CẦU XÓA</b> — bởi <b>${escapeHtml(adminName)}</b>`,
@@ -101,6 +104,19 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
             }
 
             // decision === 'approve'
+            const removed = await pool.query(
+                `UPDATE public.customer_records
+                 SET approval_status = 'REJECTED',
+                     workflow_stage = 'DELETED',
+                     rejection_reason = $2,
+                     sales_sheet_row_number = NULL,
+                     pending_edit_payload = NULL,
+                     pending_edit_by = NULL,
+                     pending_edit_at = NULL
+                 WHERE id = $1 AND xmin::text = $3`,
+                [recordId, reason ? `${reason} (Admin duyệt: ${adminName})` : `Admin ${adminName} duyệt xóa theo yêu cầu của ${requester}`, cur.version_id]
+            );
+            if (!removed.rowCount) return ctx.answerCbQuery('Phiếu đã thay đổi. Không xóa.', { show_alert: true });
             let sheetClearedRow = null;
             let sheetIdToClear = cur.sales_sheet_id || null;
             const approvalTg = String(cur.sync_routing?.approval_group_id || reqMeta.target_group_id || '').trim();
@@ -113,7 +129,7 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
             }
             if (cur.sales_sheet_row_number && sheetIdToClear && salesSheet?.clearSyncedRow) {
                 try {
-                    const clr = await salesSheet.clearSyncedRow(sheetIdToClear, cur.sales_sheet_row_number);
+                    const clr = await salesSheet.clearSyncedRow(sheetIdToClear, cur.sales_sheet_row_number, cur);
                     if (clr?.cleared) sheetClearedRow = cur.sales_sheet_row_number;
                 } catch (sheetErr) {
                     console.error('[Approve Delete Sheet Clear Error]:', sheetErr?.message || sheetErr);
@@ -155,18 +171,7 @@ export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepo
                 ]
             ).catch(() => {});
 
-            await pool.query(
-                `UPDATE public.customer_records
-                 SET approval_status = 'REJECTED',
-                     workflow_stage = 'DELETED',
-                     rejection_reason = $2,
-                     sales_sheet_row_number = NULL,
-                     pending_edit_payload = NULL,
-                     pending_edit_by = NULL,
-                     pending_edit_at = NULL
-                 WHERE id = $1`,
-                [recordId, reason ? `${reason} (Admin duyệt: ${adminName})` : `Admin ${adminName} duyệt xóa theo yêu cầu của ${requester}`]
-            );
+
 
             const sheetNote = sheetClearedRow ? `\nĐã tự động xóa dữ liệu dòng ${sheetClearedRow} trên Google Sheet.` : '';
             await ctx.editMessageText(

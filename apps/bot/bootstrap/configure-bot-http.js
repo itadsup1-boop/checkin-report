@@ -306,7 +306,8 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                         cr.tour_type, cr.funnel, cr.doctor_name, cr.nurse_ktv, cr.operator, cr.commitment,
                         cr.warranty, cr.gift, cr.bill_amount, cr.paid_amount, cr.debt_amount,
                         cr.debt_due_date, cr.payment_breakdown, cr.revenue_splits, cr.sales_note, cr.consultant,
-                        cr.approved_by_name, e.telegram_id AS creator_telegram_id
+                        cr.approved_by_name, e.telegram_id AS creator_telegram_id,
+                        cr.id::text || ':' || cr.xmin::text AS revision
                  FROM public.customer_records cr
                  JOIN public.telegram_groups tg ON tg.id = cr.group_id
                  LEFT JOIN public.employees e ON e.id = cr.creator_employee_id
@@ -589,7 +590,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
             const reason = String(body.reason || '').trim();
 
             const curRes = await pool.query(
-                `SELECT cr.*, tg.telegram_group_id, tg.group_name, tg.sales_sheet_id, tg.sync_routing,
+                `SELECT cr.*, cr.xmin::text AS version_id, tg.telegram_group_id, tg.group_name, tg.sales_sheet_id, tg.sync_routing,
                         e.telegram_id AS creator_telegram_id
                  FROM public.customer_records cr
                  JOIN public.telegram_groups tg ON tg.id = cr.group_id
@@ -600,6 +601,10 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
             const cur = curRes.rows[0];
             if (!cur || (cur.approval_status === 'REJECTED' && cur.workflow_stage === 'DELETED')) {
                 return res.status(404).json({ success: false, message: 'Không tìm thấy phiếu xét duyệt hoặc phiếu đã bị xóa trước đó.' });
+            }
+            if (!cur.version_id || body.revision !== `${cur.id}:${cur.version_id}` || cur.pending_edit_payload ||
+                ![cur.telegram_group_id, cur.sync_routing?.approval_group_id].filter(Boolean).includes(String(body.chat_id))) {
+                return res.status(409).json({ success: false, message: 'Phiếu đã thay đổi, đang chờ duyệt hoặc sai nhóm. Mở lại và chọn đúng phiếu.' });
             }
             if (cur.pending_edit_payload?.handoverKey) return res.status(409).json({ success: false, message: 'Phiếu đang chờ nhóm bàn giao duyệt.' });
 
@@ -655,19 +660,22 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                     requested_by_telegram_id: String(req.verifiedTelegramId || ''),
                     target_group_id: targetGroupId || cur.telegram_group_id
                 };
-                await pool.query(
+                const reserved = await pool.query(
                     `UPDATE public.customer_records
                      SET pending_edit_payload = $2::jsonb,
                          pending_edit_by = $3,
                          pending_edit_at = NOW()
-                     WHERE id = $1`,
-                    [recordId, JSON.stringify(pendingPayload), actorName]
+                     WHERE id = $1 AND xmin::text = $4 RETURNING xmin::text AS version_id`,
+                    [recordId, JSON.stringify(pendingPayload), actorName, cur.version_id]
                 );
+                const version = reserved.rows[0]?.version_id;
+                if (!version) return res.status(409).json({ success: false, message: 'Phiếu đã thay đổi, hãy chọn lại.' });
 
                 const token = process.env.TELEGRAM_BOT_TOKEN;
                 if (token && targetGroupId) {
                     const esc = s => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
                     const text = `<b>YÊU CẦU XÓA PHIẾU XÉT DUYỆT (CHỜ ADMIN DUYỆT)</b>\n`
+                        + `<b>Mã phiếu:</b> #${recordId.slice(0, 8)}\n`
                         + `<b>Người yêu cầu:</b> ${esc(actorName)}\n`
                         + `<b>Khách hàng:</b> ${esc(cur.customer_name)} (${esc(maskCustomerPhone(cur.phone))})\n`
                         + `<b>Dịch vụ:</b> ${esc(cur.service || '—')}\n`
@@ -683,8 +691,8 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                             text,
                             reply_markup: {
                                 inline_keyboard: [[
-                                    { text: 'Duyệt Xóa', callback_data: `cust_del_approve:${recordId}` },
-                                    { text: 'Từ Chối', callback_data: `cust_del_reject:${recordId}` }
+                                    { text: 'Duyệt Xóa', callback_data: `cust_del_approve:${recordId}:${version}` },
+                                    { text: 'Từ Chối', callback_data: `cust_del_reject:${recordId}:${version}` }
                                 ]]
                             }
                         })
@@ -699,6 +707,19 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                 });
             }
 
+            const removed = await pool.query(
+                `UPDATE public.customer_records
+                 SET approval_status = 'REJECTED',
+                     workflow_stage = 'DELETED',
+                     rejection_reason = $2,
+                     sales_sheet_row_number = NULL,
+                     pending_edit_payload = NULL,
+                     pending_edit_by = NULL,
+                     pending_edit_at = NULL
+                 WHERE id = $1 AND xmin::text = $3`,
+                [recordId, reason || `Xóa xét duyệt bởi ${actorName}`, cur.version_id]
+            );
+            if (!removed.rowCount) return res.status(409).json({ success: false, message: 'Phiếu đã thay đổi. Không xóa.' });
             let sheetClearedRow = null;
             let sheetIdToClear = cur.sales_sheet_id || null;
             if (!sheetIdToClear && targetGroupId && targetGroupId !== String(cur.telegram_group_id)) {
@@ -711,7 +732,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
             const salesSheet = botApp.locals?.salesSheet;
             if (cur.sales_sheet_row_number && sheetIdToClear && salesSheet?.clearSyncedRow) {
                 try {
-                    const clr = await salesSheet.clearSyncedRow(sheetIdToClear, cur.sales_sheet_row_number);
+                    const clr = await salesSheet.clearSyncedRow(sheetIdToClear, cur.sales_sheet_row_number, cur);
                     if (clr?.cleared) sheetClearedRow = cur.sales_sheet_row_number;
                 } catch (sheetErr) {
                     console.error('[Customer Delete Sheet Clear Error]:', sheetErr?.message || sheetErr);
@@ -746,18 +767,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                 ]
             ).catch(err => console.error('[Customer Delete Audit Log Error]:', err?.message || err));
 
-            await pool.query(
-                `UPDATE public.customer_records
-                 SET approval_status = 'REJECTED',
-                     workflow_stage = 'DELETED',
-                     rejection_reason = $2,
-                     sales_sheet_row_number = NULL,
-                     pending_edit_payload = NULL,
-                     pending_edit_by = NULL,
-                     pending_edit_at = NULL
-                 WHERE id = $1`,
-                [recordId, reason || `Xóa xét duyệt bởi ${actorName}`]
-            );
+
 
             const token = process.env.TELEGRAM_BOT_TOKEN;
             if (token && targetGroupId) {
