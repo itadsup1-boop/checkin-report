@@ -1,5 +1,5 @@
 /**
- * Quét mỗi 5 phút: gửi bù tin nhắn Telegram báo bù bị lỗi, đồng bộ lại Sheet
+ * Quét mỗi 20 phút: gửi bù tin nhắn Telegram báo bù bị lỗi, đồng bộ lại Sheet
  * báo bù bị lỗi, và ghi lên Sheet các công tour quá 48 giờ chưa hoàn tất.
  *
  * Ba việc độc lập, mỗi việc tự try/catch riêng — một việc lỗi không được chặn
@@ -10,7 +10,7 @@ export function registerRetryCron({
     cron, retryRepository, syncMakeupToGoogleSheet, sheetSync,
     sendPhotoToRoleGroup, escapeHtml, bot, fs, path, moment, uploadDir
 }) {
-    return cron.schedule('*/5 * * * *', async () => {
+    return cron.schedule('*/20 * * * *', async () => {
         console.log('[CRON MAKEUP] Đang chạy quét xử lý bù tin nhắn Telegram và đồng bộ Sheet...');
 
         // 1. Quét gửi bù tin nhắn Telegram

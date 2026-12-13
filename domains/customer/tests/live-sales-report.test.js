@@ -1,14 +1,32 @@
 import test from 'node:test';
+import { registerSalesRealtimeSyncCron } from '../interfaces/cron/register-sales-realtime-sync-cron.js';
+
+test('refresh every 20 minutes even with no missing sheet rows and skip overlapping runs', async () => {
+    let tick;
+    let calls = 0;
+    const { startup } = registerSalesRealtimeSyncCron({
+        cron: { schedule(rule, fn) { assert.equal(rule, '*/20 * * * *'); tick = fn; } },
+        salesRepository: { findUnsyncedSalesRecords: async () => [] },
+        salesSheet: {},
+        refresh: async () => { calls++; }
+    });
+    clearTimeout(startup);
+    await Promise.all([tick(), tick()]);
+    assert.equal(calls, 1);
+    await tick();
+    assert.equal(calls, 2);
+});
 import assert from 'node:assert/strict';
 import { dailyRows } from '../infrastructure/google-sheet/live-sales-report.js';
 import { withSalesSyncLock } from '../infrastructure/postgres/sales-sync-lock.js';
 
 test('month rollover clears old days and includes leap day', () => {
-    const days = dailyRows([{ period: '02/2028', day: 29, total: 1, paid: '9000' }]);
-    assert.equal(days[28][3], 9000);
+    const rec = { id: 'abc', day: 29, paid_amount: '9000', bill_amount: '10000', debt_amount: 1000 };
+    const days = dailyRows([rec, rec], '2028-02');
+    assert.equal(days[28][1], 9000);
     assert.equal(days[0][3], 0);
-    assert.equal(days[29][0], null);
-    assert.equal(dailyRows([{ period: '02/2027', day: 0 }])[28][0], null);
+    assert.equal(days.length, 29);
+    assert.equal(dailyRows([], '2027-02').length, 28);
 });
 
 test('sync uses fresh sheet row and ignores deleted and unrelated records', async () => {

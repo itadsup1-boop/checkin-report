@@ -55,14 +55,8 @@ export function createCustomerSalesSheet({ getDocById, pool }) {
 
         const write = async record => {
             await doc.loadInfo();
-            let sheet = doc.sheetsByTitle[BOT_DETAIL_SHEET_TITLE] || doc.sheetsByTitle[DETAIL_SHEET_TITLE];
-            if (!sheet) {
-                await initializeSalesSpreadsheetTemplate(doc, {
-                    branchName: record.group_name || 'CƠ SỞ'
-                });
-                await doc.loadInfo();
-                sheet = doc.sheetsByTitle[BOT_DETAIL_SHEET_TITLE] || doc.sheetsByTitle[DETAIL_SHEET_TITLE];
-            }
+            const sheet = doc.sheetsByTitle[BOT_DETAIL_SHEET_TITLE] || doc.sheetsByTitle[DETAIL_SHEET_TITLE];
+            if (!sheet) throw Error('Thiếu tab chi tiết doanh thu, không tạo thêm tab.');
 
             const splits = parseRevenueSplits(
                 record.revenue_splits ?? record.revenueSplits,

@@ -1,65 +1,91 @@
-import { readLiveSales } from '../postgres/live-sales-report.js';
+import { readApprovedSales } from '../postgres/live-sales-report.js';
+import { parsePaymentBreakdown, resolveTourType } from '../../domain/sales-rules.js';
 
-export const liveTitle = 'DOANH THU ĐÃ DUYỆT (BOT)';
-const marker = 'KPI • Tổng hợp phiếu đã duyệt';
-const keys = ['total','bill','paid','debt','mismatch','missing'];
-export function dailyRows(records) {
-    const [month, year] = records[0].period.split('/').map(Number);
+export const liveTitle = 'TỔNG HỢP DS (BOT)';
+
+export function dailyRows(records, period) {
+    const [year, month] = period.split('-').map(Number);
     const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
-    return Array.from({ length: 31 }, (_, index) => {
-        const day = index + 1;
-        const row = records.find(item => item.day === day);
-        return day > days ? Array(7).fill(null) : [
-            String(day).padStart(2, '0') + '/' + records[0].period,
-            ...keys.map(key => Number(row?.[key] || 0))
+    const result = Array.from({ length: days }, () => Array(13).fill(0));
+    const seen = new Set();
+    for (const r of records) {
+        if (seen.has(r.id)) continue;
+        seen.add(r.id);
+        const paid = Number(r.paid_amount);
+        const pb = parsePaymentBreakdown(r.payment_breakdown, paid);
+        const tour = resolveTourType(r.tour_type, r.customer_type);
+        const values = [
+            Number(r.bill_amount), paid, tour === 'KM' ? paid : 0, tour === 'KC' ? paid : 0,
+            Number(r.debt_amount), pb.cash, pb.transfer_personal, pb.transfer_company, pb.card,
+            pb.installment - pb.installment_fee, Number(tour === 'KM'), Number(tour === 'KC'), Number(tour === 'FAIL')
         ];
-    });
+        values.forEach((v, i) => {
+            if (!Number.isFinite(v)) throw Error('Số tiền không hợp lệ');
+            result[r.day - 1][i] += v;
+        });
+    }
+    return result;
 }
 
 export async function refreshLiveSales(pool, getDocById) {
-    const records = await readLiveSales(pool);
-    for (const id of new Set(records.map(item => item.sales_sheet_id))) {
-        const rows = records.filter(item => item.sales_sheet_id === id);
-        const doc = await getDocById(id);
-        await doc.loadInfo();
-        let sheet = doc.sheetsByTitle[liveTitle];
-        if (!sheet) {
-            sheet = await doc.addSheet({ title: liveTitle, gridProperties: { rowCount: 40, columnCount: 7, frozenRowCount: 4 } });
-        }
-        await sheet.loadCells('A1:G37');
-        const owner = sheet.getCell(0, 0).value;
-        if (owner !== marker) {
-            for (let r = 0; r < 37; r++) for (let c = 0; c < 7; c++) {
-                const cell = sheet.getCell(r, c);
-                if (cell.value != null || cell.formula) throw Error('Tab báo cáo đã có dữ liệu khác');
-            }
-        }
-        const time = new Date().toLocaleString('vi-VN', { timeZone: 'Asia/Ho_Chi_Minh' });
-        const grid = [
-            [marker],
-            ['Đối chiếu lúc', time],
-            ['Ngày', 'Số phiếu', 'Hóa đơn (đ)', 'Thực thu (đ)', 'Nợ (đ)', 'Lệch tiền', 'Chưa gắn dòng'],
-            [rows[0].period, ...'BCDEFG'.split('').map(c => '=SUM(' + c + '5:' + c + '35)')],
-            ...dailyRows(rows),
-            ['Lệch tiền gồm phiếu có hóa đơn khác thực thu cộng nợ hoặc chi tiết thanh toán khác thực thu.'],
-            ['Mỗi mã phiếu được tính một lần. Các phiếu khác mã nhưng trùng nội dung cần kiểm tra riêng.']
-        ];
-        grid.forEach((row, r) => row.forEach((value, c) => {
-            const cell = sheet.getCell(r, c);
-            if (r === 3 && c) cell.formula = value;
-            else cell.value = value;
-            if (r <= 3 || (r < 35 && c)) {
-                const header = r === 0 || r === 2;
-                Object.assign(cell, {
-                    textFormat: { bold: r !== 1 && r < 4, foregroundColor: header ? { red: 1, green: 1, blue: 1 } : { blue: 0.25 } },
-                    backgroundColor: header ? { red: 0.04, green: 0.25, blue: 0.36 }
-                        : c === 5 && Number(value) > 0 ? { red: 1, green: 0.8, blue: 0.65 }
-                        : r === 3 ? { red: 0.72, green: 0.93, blue: 0.89 } : { red: 0.96, green: 0.98, blue: 1 },
-                    ...(r >= 3 && c ? { numberFormat: { type: 'NUMBER', pattern: '#,##0' } } : {})
-                });
-            }
-        }));
-        await sheet.saveUpdatedCells();
-        if (!owner) await sheet.updateDimensionProperties('COLUMNS', { pixelSize: 185 }, { startIndex: 0, endIndex: 7 });
+    const period = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 7);
+    const { id, records } = await readApprovedSales(pool, period);
+    if (!id) throw Error('Chưa liên kết bảng doanh thu Meditech');
+    const doc = await getDocById(id);
+    await doc.loadInfo();
+    const sheet = doc.sheetsByTitle[liveTitle];
+    if (!sheet || sheet.sheetId !== 102428063) throw Error('Không đúng tab tổng hợp Meditech');
+    const rows = dailyRows(records, period);
+    const last = rows.length + 44;
+    await sheet.loadCells('A1:O' + last);
+    const cell = (r,c) => sheet.getCell(r-1,c);
+    const month = period.slice(5) + '/' + period.slice(0,4);
+    if (!String(cell(1,0).value).includes(month) || cell(44,0).value !== 'TỔNG THÁNG' ||
+        cell(43,2).value !== 'DS Tổng (Thực thu)' ||
+        rows.some((_,i) => cell(i+45,0).value !== String(i+1).padStart(2,'0') + '/' + month)) {
+        throw Error('Kỳ hoặc bố cục báo cáo thay đổi, không ghi đè');
     }
+    // Mỗi ngày lấy số đã duyệt trực tiếp từ phần mềm. Không dựa vào vị trí dòng trên tab chi tiết.
+    let changed = false;
+    rows.forEach((values,i) => values.forEach((value,j) => {
+        const target = cell(i+45,j+1);
+        if (target.formula || target.value !== value) {
+            target.value = value;
+            changed = true;
+        }
+    }));
+    const formula = (r,c,f) => {
+        const target = cell(r,c);
+        if (target.formula !== f) {
+            target.formula = f;
+            changed = true;
+        }
+    };
+    [...'BCDEFGHIJKLMN'].forEach((col,i) => formula(44,i+1,'=SUM('+col+'45:'+col+last+')'));
+    [...'CBDEF'].forEach((col,i) => formula(5,i,'='+col+'44'));
+    [...'LMN'].forEach((col,i) => formula(8,i,'='+col+'44'));
+    [...'GHIJK'].forEach((col,i) => formula(12,i,'='+col+'44'));
+    formula(12,5,'=SUM(A12:E12)');
+    const note = 'Tổng theo hình thức thanh toán. Chênh với thực thu đã duyệt (A5) khi chi tiết thanh toán không khớp.';
+    if (!cell(12,5).note) {
+        cell(12,5).note = note;
+        changed = true;
+    }
+    if (changed) await sheet.saveUpdatedCells();
+    // Đọc lại kết quả công thức từ Google, không dựa vào giá trị lưu tạm trong tiến trình.
+    const values = await sheet.getCellsInRange('A5:N44', { valueRenderOption: 'UNFORMATTED_VALUE' });
+    const totals = rows.reduce((a, row) => a.map((v, i) => v + row[i]), Array(13).fill(0));
+    const matches = (a, b) => typeof a === 'number' && Math.abs(a - b) < 0.01;
+    if (!totals.every((v,i) => matches(values?.[39]?.[i+1], v)) ||
+        ![1,0,2,3,4].every((j,i) => matches(values?.[0]?.[i], totals[j])) ||
+        !matches(values?.[3]?.[3], records.length) ||
+        !matches(values?.[7]?.[5], totals.slice(5,10).reduce((a,b) => a+b,0))) {
+        throw Error('Tổng tháng trên Sheet không khớp phiếu đã duyệt');
+    }
+    console.log('[Sales summary] ' + JSON.stringify({
+        period, verifiedAt: new Date().toISOString(), changed, approved: records.length,
+        bill: totals[0], paid: totals[1], debt: totals[4],
+        paymentDifference: totals[1] - values[7][5],
+        balanceDifference: totals[0] - totals[1] - totals[4]
+    }));
 }

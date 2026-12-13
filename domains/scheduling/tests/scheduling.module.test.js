@@ -147,7 +147,7 @@ test('5 cron lịch khách giữ nguyên giờ chạy', () => {
     const harness = createHarness();
     assert.deepEqual(
         harness.crons.map(job => job.expression),
-        ['2 20 * * *', '0 22 * * *', '0 0 * * *', '* * * * *', '*/5 * * * *']
+        ['2 20 * * *', '0 22 * * *', '0 0 * * *', '* * * * *', '*/20 * * * *']
     );
 });
 

@@ -1,5 +1,5 @@
 /**
- * Cron quét tự động theo thời gian thực (mỗi 1 phút + ngay khi khởi động):
+ * Quét bù và tổng hợp lúc khởi động, sau đó mỗi 20 phút. Ghi trực tiếp khi nhập vẫn chạy riêng.
  *   - Tìm mọi hồ sơ khách hàng chưa ghi vào Google Sheet Doanh số (trừ đơn đã từ chối)
  *   - Tự động đẩy lên tab `DT TỰ ĐỘNG (BOT)` để các tab tổng hợp theo ngày & theo tháng
  *     (`TỔNG HỢP DS (BOT)`, `DS THEO NHÂN VIÊN (BOT)`, `DS THEO DỊCH VỤ (BOT)`) tự cập nhật tức thì.
@@ -13,7 +13,7 @@ export function registerSalesRealtimeSyncCron({ cron, salesRepository, salesShee
         if (isRunning) return;
         isRunning = true;
         try {
-            const pending = await salesRepository.findUnsyncedSalesRecords(5);
+            const pending = await salesRepository.findUnsyncedSalesRecords(50);
             if (!pending || pending.length === 0) return;
 
             let syncedCount = 0;
@@ -45,6 +45,7 @@ export function registerSalesRealtimeSyncCron({ cron, salesRepository, salesShee
         }
     }
 
-    cron.schedule('* * * * *', sweepUnsyncedRecords, { timezone: 'Asia/Ho_Chi_Minh' });
-    setTimeout(() => { sweepUnsyncedRecords(); }, 5000);
+    const job = cron.schedule('*/20 * * * *', sweepUnsyncedRecords, { timezone: 'Asia/Ho_Chi_Minh' });
+    const startup = setTimeout(sweepUnsyncedRecords, 5000);
+    return { job, startup };
 }
