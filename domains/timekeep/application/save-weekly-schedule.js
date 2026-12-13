@@ -62,13 +62,16 @@ export function createSaveWeeklySchedule({
         }
 
         let scheduleRegistrationOpen = true;
+        let resolvedGroupId = caller.resolved_group_id || caller.group_id;
         if (chatId) {
             const group = await repository.findGroupByTelegramGroupId(chatId);
             if (group) {
                 scheduleRegistrationOpen = group.schedule_registration_open;
-                if (!isAdmin && caller.group_id !== group.id) {
+                const belongsToGroup = caller.group_id === group.id || caller.resolved_group_id === group.id;
+                if (!isAdmin && !belongsToGroup) {
                     return { ok: false, status: 404, message: 'Tài khoản yêu cầu không tồn tại trong nhóm này!' };
                 }
+                resolvedGroupId = group.id;
             } else if (!isAdmin) {
                 return { ok: false, status: 404, message: 'Nhóm Telegram này chưa được đăng ký trong hệ thống!' };
             }
@@ -87,13 +90,13 @@ export function createSaveWeeklySchedule({
             if (!fetchedTarget) {
                 return { ok: false, status: 404, message: 'Nhân viên đích không tồn tại!' };
             }
-            if (fetchedTarget.group_id !== caller.group_id) {
+            if (fetchedTarget.group_id !== caller.group_id && fetchedTarget.group_id !== resolvedGroupId) {
                 return { ok: false, status: 403, message: 'Không thể sửa lịch của nhân viên thuộc nhóm khác!' };
             }
             targetUser = fetchedTarget;
         }
 
-        const groupId = targetUser.group_id;
+        const groupId = resolvedGroupId || targetUser.group_id;
 
         if (!isAdmin) {
             const startOfCurrentWeek = moment().startOf('isoWeek').format('YYYY-MM-DD');

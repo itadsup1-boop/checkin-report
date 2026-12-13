@@ -1,15 +1,41 @@
 export async function findEmployeeForTimekeepContext(pool, telegramId, chatId) {
     if (chatId) {
         const scopedResult = await pool.query(
-            `SELECT employee.*
+            `SELECT employee.*,
+                    COALESCE(target_group.id, employee.group_id) AS resolved_group_id
              FROM employees employee
-             JOIN telegram_groups telegram_group ON telegram_group.id = employee.group_id
+             LEFT JOIN telegram_groups telegram_group ON telegram_group.id = employee.group_id
+             LEFT JOIN telegram_groups target_group ON target_group.telegram_group_id = $2
              WHERE (
                  employee.telegram_id = $1
                  OR $1 = ANY(array_remove(string_to_array(replace(COALESCE(employee.telegram_id, ''), ' ', ''), ','), ''))
              )
-               AND telegram_group.telegram_group_id = $2
-             ORDER BY COALESCE(employee.is_active, true) DESC, employee.created_at DESC, employee.id DESC
+               AND (
+                   telegram_group.telegram_group_id = $2
+                   OR (
+                       target_group.id IS NOT NULL
+                       AND (
+                           EXISTS (
+                               SELECT 1 FROM employee_group_memberships gm2
+                               WHERE gm2.employee_id = employee.id
+                                 AND gm2.telegram_group_id = target_group.telegram_group_id
+                                 AND COALESCE(gm2.status, 'ACTIVE') <> 'PAUSED'
+                           )
+                           OR EXISTS (
+                               SELECT 1 FROM tk_schedules s2
+                               WHERE s2.user_id = employee.id AND s2.group_id = target_group.id
+                           )
+                           OR EXISTS (
+                               SELECT 1 FROM tk_check_ins c2
+                               WHERE c2.user_id = employee.id AND c2.group_id = target_group.id
+                           )
+                       )
+                   )
+               )
+             ORDER BY CASE WHEN telegram_group.telegram_group_id = $2 THEN 0 ELSE 1 END ASC,
+                      COALESCE(employee.is_active, true) DESC,
+                      employee.created_at DESC,
+                      employee.id DESC
              LIMIT 1`,
             [String(telegramId), String(chatId)]
         );

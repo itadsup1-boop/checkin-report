@@ -178,13 +178,14 @@ export function createSaveLeaveRequest({
 
         const isAdmin = isSystemAdmin(telegramId) || user.role === 'admin';
 
-        let groupId = user.group_id;
+        let groupId = user.resolved_group_id || user.group_id;
         let telegramGroupId = chatId;
         let group = null;
         if (chatId) {
             group = await repository.findGroupByTelegramGroupId(chatId);
             if (group) {
-                if (!isAdmin && user.group_id !== group.id) {
+                const belongsToGroup = user.group_id === group.id || user.resolved_group_id === group.id;
+                if (!isAdmin && !belongsToGroup) {
                     return { ok: false, status: 404, message: 'Nhân sự chưa đăng ký tài khoản trong nhóm này!' };
                 }
                 groupId = group.id;
@@ -268,7 +269,7 @@ export function createSaveLeaveRequest({
         }
 
         const approvalMode = isLate
-            ? (approvalSettings.leave_late || 'AUTO')
+            ? 'AUTO'
             : (approvalSettings.leave_absence || 'AUTO');
 
         if (approvalMode === 'MANUAL') {

@@ -84,6 +84,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
     
     // Shell nào chứa __ASSET_V__ thì khai báo ở đây.
     const warehouseShells = {
+        '/mini-app/checkin_upload.html': path.join(baseDir, 'public', 'checkin_upload.html'),
         '/mini-app/warehouse_export.html': path.join(baseDir, 'public', 'warehouse_export.html'),
         '/mini-app/warehouse_import.html': path.join(baseDir, 'public', 'warehouse_import.html'),
         '/mini-app/warehouse_inventory.html': path.join(baseDir, 'public', 'warehouse_inventory.html'),

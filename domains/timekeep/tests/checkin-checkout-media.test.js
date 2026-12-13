@@ -4,6 +4,56 @@ import moment from 'moment';
 import { createSaveCheckin } from '../application/save-checkin.js';
 import { registerVideoCheckinHandler } from '../interfaces/telegram/register-video-checkin-handler.js';
 import { createGetScheduleView } from '../application/get-schedule-view.js';
+import { readFileSync } from 'node:fs';
+import { JSDOM } from 'jsdom';
+
+test('Mini App chỉ gửi một lần, không dùng tọa độ cũ hoặc phản hồi GPS đến trễ', async () => {
+    const html = readFileSync(new URL('../../../apps/bot/public/checkin_upload.html', import.meta.url), 'utf8');
+    const requests = [];
+    const locations = [];
+    const dom = new JSDOM(html, {
+        url: 'https://example.test/?action=checkout&chat_id=-1',
+        runScripts: 'dangerously',
+        beforeParse(w) {
+            w.Telegram = { WebApp: {
+                ready() {}, expand() {}, LocationManager: {
+                    isInited: true, isLocationAvailable: true, isAccessGranted: true,
+                    getLocation: fn => locations.push(fn)
+                }
+            } };
+            w.fetch = async () => ({ json: async () => ({ success: true, user: {} }) });
+            w.URL.createObjectURL = () => 'blob:test';
+            w.XMLHttpRequest = class {
+                upload = {};
+                open() {}
+                send(form) { requests.push(form); }
+            };
+        }
+    });
+    const w = dom.window;
+    try {
+        await new Promise(resolve => w.addEventListener('load', resolve));
+        const file = new w.File(['test'], 'checkout.jpg', { type: 'image/jpeg' });
+        await w.onFileSelected({ target: { files: [file] } });
+        const btn = w.document.getElementById('btnUpload');
+        assert.equal(btn.disabled, true);
+        locations[0]({ latitude: 21, longitude: 105 });
+        assert.equal(btn.disabled, false);
+        const now = w.Date.now();
+        w.Date.now = () => now + 31000;
+        btn.click();
+        assert.equal(requests.length, 0);
+        locations[1]({ latitude: 22, longitude: 106 });
+        locations[0]({ latitude: 23, longitude: 107 });
+        btn.click();
+        btn.click();
+        assert.equal(requests.length, 1);
+        assert.equal(requests[0].get('latitude'), '22');
+        assert.equal(requests[0].get('mode'), 'checkout');
+    } finally {
+        w.close();
+    }
+});
 
 test('1. Mini App: Check-in bằng ẢNH (JPG/PNG) bị backend từ chối 400', async () => {
     let inserted = false;

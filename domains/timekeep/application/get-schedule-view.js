@@ -20,6 +20,7 @@ export function createGetScheduleView({ repository, checkinRepository, findEmplo
         user.is_admin = isAdmin;
 
         let scheduleRegistrationOpen = true;
+        let matchedGroupId = user.resolved_group_id || user.group_id;
         if (chatId) {
             const group = await repository.findGroupByTelegramGroupId(chatId);
             if (group) {
@@ -27,9 +28,11 @@ export function createGetScheduleView({ repository, checkinRepository, findEmplo
                 if (group.bot_role && group.bot_role !== 'timekeep' && !isAdmin) {
                     return { ok: false, status: 403, message: 'Nhóm này không được cấu hình chức năng chấm công!' };
                 }
-                if (!isAdmin && action !== 'checkin' && user.group_id !== group.id) {
+                const belongsToGroup = user.group_id === group.id || user.resolved_group_id === group.id;
+                if (!isAdmin && action !== 'checkin' && !belongsToGroup) {
                     return { ok: false, status: 404, message: 'Nhân sự chưa đăng ký tài khoản trong nhóm này!' };
                 }
+                matchedGroupId = group.id;
             } else if (!isAdmin) {
                 return { ok: false, status: 404, message: 'Nhóm Telegram này chưa được đăng ký trong hệ thống!' };
             }
@@ -42,14 +45,14 @@ export function createGetScheduleView({ repository, checkinRepository, findEmplo
         if (targetUserId && targetUserId !== String(user.id) && isAdmin) {
             const fetchedTarget = await repository.findEmployeeById(targetUserId);
             if (fetchedTarget) {
-                if (fetchedTarget.group_id !== user.group_id) {
+                if (fetchedTarget.group_id !== user.group_id && fetchedTarget.group_id !== matchedGroupId) {
                     return { ok: false, status: 403, message: 'Không thể xem lịch của nhân viên thuộc nhóm khác!' };
                 }
                 targetUser = fetchedTarget;
             }
         }
 
-        const groupId = user.group_id;
+        const groupId = matchedGroupId;
 
         // Tuần ISO: Thứ 2 -> Chủ nhật. Khoá lúc 23:00 Chủ nhật của tuần trước.
         const startOfCurrentWeek = moment().startOf('isoWeek');

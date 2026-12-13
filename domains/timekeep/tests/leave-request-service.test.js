@@ -89,4 +89,43 @@ test('urgent leave requests do not credit checkin work', () => {
     assert.doesNotMatch(reviewContent, /creditClientMeetingCheckin/);
 });
 
+test('LATE request always auto-approves even if group approval_settings.leave_late is MANUAL', () => {
+    const route = fs.readFileSync(new URL('../application/save-leave-request.js', import.meta.url), 'utf8');
+    assert.match(route, /const approvalMode = isLate\s*\?\s*'AUTO'/);
+});
+
+test('getScheduleView accepts employee resolved in target timekeep group via resolved_group_id', async () => {
+    const { createGetScheduleView } = await import('../application/get-schedule-view.js');
+    const fakeMoment = () => {
+        const api = {
+            startOf: () => fakeMoment(),
+            add: () => fakeMoment(),
+            subtract: () => fakeMoment(),
+            hours: () => fakeMoment(),
+            minutes: () => fakeMoment(),
+            seconds: () => fakeMoment(),
+            utcOffset: () => fakeMoment(),
+            format: () => '2026-12-13',
+            isSameOrAfter: () => false
+        };
+        return api;
+    };
+    const { getScheduleView } = createGetScheduleView({
+        repository: {
+            findGroupByTelegramGroupId: async () => ({ id: 'timekeep-g1', bot_role: 'timekeep', schedule_registration_open: true }),
+            findSchedulesInRange: async () => [],
+            findGroupSchedulesInRange: async () => [],
+            findGroupEmployees: async () => [],
+            countApprovedLateRequestsInMonth: async () => 0
+        },
+        checkinRepository: { findCheckInOfDay: async () => null },
+        findEmployeeContext: async () => ({ id: 'emp-toan', full_name: 'Toàn', role: 'Kỹ thuật viên', group_id: 'customer-g2', resolved_group_id: 'timekeep-g1' }),
+        isSystemAdmin: () => false,
+        moment: fakeMoment
+    });
+    const out = await getScheduleView({ telegramId: '8938829155', chatId: '-1002224124601', action: 'leave' });
+    assert.equal(out.ok, true);
+    assert.equal(out.data.user.full_name, 'Toàn');
+});
+
 

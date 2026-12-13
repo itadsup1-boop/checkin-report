@@ -270,7 +270,7 @@
 
         .btn--alt { background: var(--alt); color: #fff; max-width: 280px; box-shadow: var(--shadow-alt); }
 
-        .hidden { display: none !important; }
+        .hidden, [hidden] { display: none !important; }
 
         .mode-tabs {
             display: grid;
@@ -349,7 +349,7 @@
             </div>
             <div class="gps-card" id="gpsCard">
                 <div class="gps-card__head">
-                    <span id="gpsTitle">Vị trí Google Maps (Bắt buộc)</span>
+                    <span id="gpsTitle">Vị trí tự động (bắt buộc)</span>
                     <button type="button" class="gps-card__btn" id="btnRefreshGps">Cập nhật GPS</button>
                 </div>
                 <div class="gps-card__meta" id="gpsStatusText">Đang lấy tọa độ GPS...</div>
@@ -357,6 +357,8 @@
             </div>
             <div class="section-label" id="sectionLabel">📹 ĐIỂM DANH CHECK-IN (BẮT BUỘC VIDEO)</div>
 
+            <button id="quickVideo" type="button" class="mode-tab" style="width:100%;margin-bottom:10px" hidden>📹 Quay nhanh 2 giây</button>
+            <video id="cameraPreview" playsinline muted hidden style="width:100%;max-height:240px;transform:scaleX(-1)"></video>
             <!-- Vùng chọn ảnh / video -->
             <div class="dropzone" id="uploadZone">
                 <div class="dropzone__icon" id="dropzoneIcon">📹</div>
@@ -443,7 +445,7 @@
         let isLocating = false;
 
         function hasValidGps() {
-            return Number.isFinite(currentLatitude) && Number.isFinite(currentLongitude)
+            return Date.now() - locatedAt <= gpsMaxAge && Number.isFinite(currentLatitude) && Number.isFinite(currentLongitude)
                 && !(currentLatitude === 0 && currentLongitude === 0);
         }
 
@@ -454,7 +456,7 @@
         function updateUploadButtonState() {
             const btnUpload = document.getElementById('btnUpload');
             if (btnUpload) {
-                btnUpload.disabled = !(selectedFile && hasValidGps());
+                btnUpload.disabled = sending || preparing || !selectedFile || !hasValidGps();
             }
         }
 
@@ -468,7 +470,7 @@
             card.classList.remove('gps-card--ok', 'gps-card--err');
             if (status === 'loading') {
                 if (refreshBtn) refreshBtn.disabled = true;
-                statusEl.textContent = 'Đang xác định tọa độ GPS hiện tại...';
+                statusEl.textContent = 'Đang lấy vị trí. Bạn có thể chụp hoặc quay ngay.';
                 mapLink.classList.add('hidden');
             } else if (status === 'success' && hasValidGps()) {
                 if (refreshBtn) refreshBtn.disabled = false;
@@ -486,64 +488,110 @@
             updateUploadButtonState();
         }
 
+        let locatedAt = 0;
+        let sending = false;
+        let preparing = false;
+        let previewUrl = '';
+        const gpsMaxAge = 30000;
+
         function requestGpsLocation() {
-            if (isLocating) return;
+            if (isLocating || sending) return;
             isLocating = true;
+            locatedAt = 0;
+            currentLatitude = currentLongitude = currentAccuracy = null;
             renderGpsState('loading');
-
-            const onOk = (lat, lng, acc = null) => {
-                currentLatitude = Number(lat);
-                currentLongitude = Number(lng);
-                currentAccuracy = acc !== null && acc !== undefined && Number.isFinite(Number(acc)) ? Number(acc) : null;
+            let done = false;
+            let browserStarted = false;
+            let fallbackTimer;
+            const finish = (message, coords) => {
+                if (done) return;
+                done = true;
+                clearTimeout(deadline);
+                clearTimeout(fallbackTimer);
                 isLocating = false;
-                renderGpsState('success');
-            };
-
-            const onFail = (msg) => {
-                isLocating = false;
-                renderGpsState('error', msg);
-            };
-
-            const html5Fallback = () => {
-                if (!navigator.geolocation) {
-                    onFail('Thiết bị không hỗ trợ định vị GPS.');
-                    return;
+                if (coords) {
+                    currentLatitude = coords.latitude;
+                    currentLongitude = coords.longitude;
+                    currentAccuracy = coords.accuracy;
+                    locatedAt = coords.time;
                 }
-                navigator.geolocation.getCurrentPosition(
-                    (pos) => onOk(pos.coords.latitude, pos.coords.longitude, pos.coords.accuracy),
-                    (err) => {
-                        let msg = 'Chưa cấp quyền vị trí GPS.';
-                        if (err && err.code === 1) msg = 'Bạn đã từ chối quyền vị trí.';
-                        else if (err && err.code === 2) msg = 'Không bắt được tín hiệu GPS.';
-                        else if (err && err.code === 3) msg = 'Hết thời gian chờ tín hiệu GPS.';
-                        onFail(msg);
-                    },
-                    { enableHighAccuracy: true, timeout: 12000, maximumAge: 15000 }
-                );
+                renderGpsState(coords ? 'success' : 'error', message);
             };
-
-            const lm = tg && tg.LocationManager ? tg.LocationManager : null;
-            if (lm) {
-                try {
-                    const fetchViaLm = () => {
-                        if (lm.isLocationAvailable) {
-                            lm.getLocation((loc) => {
-                                if (loc && loc.latitude != null && loc.longitude != null) {
-                                    onOk(loc.latitude, loc.longitude, loc.horizontal_accuracy);
-                                } else {
-                                    html5Fallback();
-                                }
-                            });
-                            return;
-                        }
-                        html5Fallback();
-                    };
-                    if (!lm.isInited) lm.init(fetchViaLm);
-                    else fetchViaLm();
-                    return;
-                } catch (_) { /* fallback HTML5 */ }
+            const deadline = setTimeout(() => finish('Chưa lấy được vị trí. Bấm Cập nhật GPS để thử lại.'), 9500);
+            function accept(lat, lng, acc, time = Date.now()) {
+                if (done) return true;
+                if (![lat, lng, time].every(Number.isFinite) || Math.abs(lat) > 90 || Math.abs(lng) > 180 ||
+                    (!lat && !lng) || Math.abs(Date.now() - time) > gpsMaxAge) return false;
+                finish('', { latitude: lat, longitude: lng, accuracy: Number.isFinite(acc) && acc >= 0 ? acc : null, time });
+                return true;
             }
-            html5Fallback();
+            function browserGps() {
+                if (done || browserStarted) return;
+                browserStarted = true;
+                if (!navigator.geolocation) return finish('Thiết bị không hỗ trợ định vị.');
+                const locate = high => {
+                    if (done) return;
+                    try {
+                        navigator.geolocation.getCurrentPosition(pos => {
+                            if (done) return;
+                            const { latitude, longitude, accuracy } = pos.coords;
+                            if (!high && (!Number.isFinite(accuracy) || accuracy > 80)) return locate(true);
+                            if (!accept(latitude, longitude, accuracy, pos.timestamp)) {
+                                if (high) finish('Vị trí chưa hợp lệ.');
+                                else locate(true);
+                            }
+                        }, err => {
+                            if (done) return;
+                            if (err.code === 1) return finish('Hãy cho phép Telegram sử dụng vị trí.');
+                            if (!high) return locate(true);
+                            finish('Chưa bắt được tín hiệu GPS.');
+                        }, { enableHighAccuracy: high, timeout: high ? 6000 : 1400, maximumAge: high ? 0 : 10000 });
+                    } catch { finish('Không truy cập được định vị.'); }
+                };
+                locate(false);
+            }
+            const lm = tg?.LocationManager;
+            if (!lm || (tg.isVersionAtLeast && !tg.isVersionAtLeast('8.0'))) return browserGps();
+            const locate = () => {
+                if (done || browserStarted) return;
+                clearTimeout(fallbackTimer);
+                try {
+                    if (!lm.isLocationAvailable) return browserGps();
+                    if (lm.isAccessRequested && !lm.isAccessGranted) return finish('Hãy cấp lại quyền vị trí cho ứng dụng trong Telegram.');
+                    // Chỉ chạy dự phòng sớm nếu người dùng đã cấp quyền, tránh hai hộp thoại cùng lúc.
+                    if (lm.isAccessGranted) fallbackTimer = setTimeout(browserGps, 1500);
+                    lm.getLocation(loc => {
+                        if (done) return;
+                        if (!loc && lm.isAccessRequested && !lm.isAccessGranted) return finish('Chưa được cấp quyền vị trí.');
+                        if (!loc || !accept(loc.latitude, loc.longitude, loc.horizontal_accuracy)) browserGps();
+                    });
+                } catch { browserGps(); }
+            };
+            try {
+                fallbackTimer = setTimeout(browserGps, 1200);
+                if (lm.isInited) locate();
+                else lm.init(locate);
+            } catch { browserGps(); }
+        }
+
+        async function compactPhoto(file) {
+            if (file.size < 300000 || !/^image\/(jpeg|png|webp|heic|heif)$/i.test(file.type)) return file;
+            let bitmap;
+            try {
+                bitmap = await createImageBitmap(file);
+                const scale = Math.min(1, 1440 / Math.max(bitmap.width, bitmap.height));
+                const canvas = document.createElement('canvas');
+                canvas.width = Math.round(bitmap.width * scale);
+                canvas.height = Math.round(bitmap.height * scale);
+                const ctx = canvas.getContext('2d');
+                ctx.fillStyle = '#fff';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+                ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.8));
+                if (blob?.size && blob.size < file.size) return new File([blob], 'checkout.jpg', { type: 'image/jpeg' });
+            } catch { /* Giữ ảnh gốc nếu máy không hỗ trợ giải mã. */ }
+            finally { bitmap?.close?.(); }
+            return file;
         }
 
         function applyModeUi(isCheckout) {
@@ -694,10 +742,78 @@
                 `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
         }
 
+        const quick = document.getElementById('quickVideo');
+        const camera = document.getElementById('cameraPreview');
+        let recording = false;
+        let cancelRecording = null;
+        const quickType = ['video/mp4;codecs=avc1.42E01E', 'video/mp4'].find(t => window.MediaRecorder?.isTypeSupported?.(t));
+        const canRecord = Boolean(navigator.mediaDevices?.getUserMedia && quickType);
+        quick.hidden = !canRecord;
+        window.addEventListener('pagehide', () => cancelRecording?.());
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) cancelRecording?.();
+        });
+        quick.addEventListener('click', async () => {
+            if (recording) return cancelRecording?.();
+            if (sending || selectedFile) return;
+            if (locatedAt && !hasValidGps()) requestGpsLocation();
+            recording = true;
+            hideError();
+            quick.textContent = 'Đang mở camera · Hủy';
+            let stream, recorder, timer, cancelled = false;
+            const chunks = [];
+            const stop = () => {
+                clearTimeout(timer);
+                stream?.getTracks().forEach(track => track.stop());
+                if (cancelRecording !== cancel) return;
+                cancelRecording = null;
+                camera.srcObject = null;
+                camera.hidden = true;
+                quick.textContent = '📹 Quay nhanh 2 giây';
+                recording = false;
+            };
+            const cancel = () => {
+                cancelled = true;
+                if (recorder?.state === 'recording') recorder.stop();
+                stop();
+            };
+            cancelRecording = cancel;
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({
+                    audio: false, video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 20 } }
+                });
+                if (cancelled) return stop();
+                camera.srcObject = stream;
+                camera.hidden = false;
+                await camera.play();
+                if (cancelled) return stop();
+                const mimeType = quickType;
+                if (!mimeType) throw Error();
+                recorder = new MediaRecorder(stream, { mimeType, videoBitsPerSecond: 700000 });
+                recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+                recorder.onerror = () => {
+                    if (!cancelled) showError('Không quay được. Hãy chọn video từ thiết bị.');
+                    cancel();
+                };
+                recorder.onstop = () => {
+                    stop();
+                    if (cancelled) return;
+                    if (!chunks.length) return showError('Video trống. Hãy quay lại.');
+                    onFileSelected({ target: { files: [new File(chunks, 'attendance.mp4', { type: 'video/mp4' })] } });
+                };
+                recorder.start();
+                quick.textContent = '🔴 Đang quay 2 giây · Hủy';
+                timer = setTimeout(() => { if (recorder.state === 'recording') recorder.stop(); }, 2000);
+            } catch {
+                stop();
+                if (!cancelled) showError('Chưa mở được camera. Hãy quay hoặc chọn video từ thiết bị.');
+            }
+        });
+
         const uploadZone = document.getElementById('uploadZone');
         const videoFileInput = document.getElementById('videoFileInput');
 
-        uploadZone.addEventListener('click', () => videoFileInput.click());
+        uploadZone.addEventListener('click', () => { if (!recording && !sending) videoFileInput.click(); });
         videoFileInput.addEventListener('change', onFileSelected);
 
         ['dragenter', 'dragover'].forEach(evt => {
@@ -728,7 +844,12 @@
         });
 
         function resetFileSelection() {
+            if (sending) return;
             selectedFile = null;
+            preparing = false;
+            quick.hidden = !canRecord;
+            if (previewUrl) URL.revokeObjectURL(previewUrl);
+            previewUrl = '';
             videoFileInput.value = '';
             const videoPreview = document.getElementById('videoPreview');
             const imagePreview = document.getElementById('imagePreview');
@@ -740,10 +861,14 @@
             hideError();
         }
 
-        function onFileSelected(event) {
+        async function onFileSelected(event) {
+            if (sending || recording) return;
             const files = event.target.files;
             if (!files || files.length === 0) return;
 
+            if (previewUrl) URL.revokeObjectURL(previewUrl);
+            quick.hidden = true;
+            preparing = false;
             selectedFile = files[0];
             hideError();
 
@@ -755,15 +880,15 @@
             const isImage = selectedFile.type ? selectedFile.type.startsWith('image/') : /\.(jpg|jpeg|png|webp|gif|bmp|heic)$/i.test(selectedFile.name);
 
             if (!isCheckoutMode && isImage) {
-                showError('Điểm danh Check-in bắt buộc phải gửi video, không nhận ảnh! Vui lòng quay video để thực hiện check-in.');
                 resetFileSelection();
+                showError('Điểm danh Check-in bắt buộc phải gửi video, không nhận ảnh! Vui lòng quay video để thực hiện check-in.');
                 return;
             }
 
             const videoPreview = document.getElementById('videoPreview');
             const imagePreview = document.getElementById('imagePreview');
             const fileMetaIcon = document.getElementById('fileMetaIcon');
-            const fileURL = URL.createObjectURL(selectedFile);
+            const fileURL = previewUrl = URL.createObjectURL(selectedFile);
 
             if (isImage) {
                 videoPreview.style.display = 'none';
@@ -782,18 +907,28 @@
             uploadZone.style.display = 'none';
             document.getElementById('previewBox').classList.add('preview--show');
 
-            // Enable Upload Button only when GPS is also ready
+            if (!hasValidGps() && locatedAt) requestGpsLocation();
+            if (isImage) {
+                const source = selectedFile;
+                preparing = true;
+                updateUploadButtonState();
+                document.getElementById('fileSize').textContent = 'Đang tối ưu ảnh…';
+                const optimized = await compactPhoto(source);
+                if (selectedFile !== source) return;
+                selectedFile = optimized;
+                preparing = false;
+                document.getElementById('fileSize').textContent = Math.ceil(selectedFile.size / 1024) + ' KB';
+            }
             updateUploadButtonState();
-            if (!hasValidGps()) requestGpsLocation();
         }
 
         document.getElementById('btnUpload').addEventListener('click', uploadVideo);
 
         function uploadVideo() {
-            if (!selectedFile) return;
+            if (!selectedFile || sending || preparing) return;
 
             if (!hasValidGps()) {
-                showError('Bắt buộc bật định vị GPS (Google Maps) trước khi gửi Check-in / Check-out!');
+                showError('Đang cập nhật vị trí. Vui lòng bấm gửi lại khi GPS sẵn sàng.');
                 requestGpsLocation();
                 return;
             }
@@ -810,6 +945,8 @@
                 return;
             }
 
+            sending = true;
+            updateUploadButtonState();
             const progressBar = document.getElementById('uploadProgressBar');
             const percentText = document.getElementById('uploadPercentText');
             const loadingTitle = document.getElementById('loadingTitle');
@@ -895,6 +1032,15 @@
                 showError('Lỗi kết nối máy chủ!');
             };
 
+            xhr.timeout = Math.max(30000, Math.ceil(selectedFile.size / 65536) * 1000);
+            xhr.ontimeout = xhr.onabort = () => showError('Chưa nhận xác nhận. Kiểm tra trạng thái chấm công trước khi thử lại.');
+            xhr.onloadend = () => {
+                document.getElementById('loadingOverlay').classList.remove('overlay--show');
+                if (document.getElementById('successScreen').classList.contains('success--show')) return;
+                sending = false;
+                if (!hasValidGps()) requestGpsLocation();
+                updateUploadButtonState();
+            };
             xhr.send(formData);
         }
 

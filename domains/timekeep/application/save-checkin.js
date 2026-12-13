@@ -131,25 +131,18 @@ export function createSaveCheckin({
         const nowFormatted = moment().utcOffset(7).format('YYYY-MM-DD HH:mm:ss');
         const currentTimeStr = moment().utcOffset(7).format('HH:mm:ss');
 
-        let existingCheckin = null;
-        if (typeof checkinRepository.findCheckInOfDay === 'function') {
-            existingCheckin = await checkinRepository.findCheckInOfDay({ userId: user.id, date: currentDate });
-        }
-
-        let policyInfo = null;
-        if (typeof checkinRepository.findGroupPolicy === 'function' && (telegramGroupId || groupId)) {
-            policyInfo = await checkinRepository.findGroupPolicy(telegramGroupId || groupId);
-        }
+        const [existingCheckin, policyInfo, userSchedule, approvedLateLeave] = await Promise.all([
+            checkinRepository.findCheckInOfDay?.({ userId: user.id, date: currentDate }),
+            (telegramGroupId || groupId) ? checkinRepository.findGroupPolicy?.(telegramGroupId || groupId) : null,
+            typeof checkinRepository.findUserScheduleOfDay === 'function'
+                ? checkinRepository.findUserScheduleOfDay(user.id, currentDate)
+                : Promise.resolve(scheduleRepository?.findSchedulesInRange?.(user.id, currentDate, currentDate))
+                    .then(rows => rows?.[0] || null),
+            checkinRepository.findApprovedLateLeaveRequest?.(user.id, currentDate) ?? null
+        ]);
         const isMarketing = policyInfo && isMarketingPolicy(policyInfo.attendance_policy);
         const effectiveDate = policyInfo?.effective_start_date || '2026-09-25';
 
-        const userSchedule = typeof checkinRepository.findUserScheduleOfDay === 'function'
-            ? await checkinRepository.findUserScheduleOfDay(user.id, currentDate)
-            : (await scheduleRepository?.findSchedulesInRange?.(user.id, currentDate, currentDate))?.[0] || null;
-        let approvedLateLeave = null;
-        if (typeof checkinRepository.findApprovedLateLeaveRequest === 'function') {
-            approvedLateLeave = await checkinRepository.findApprovedLateLeaveRequest(user.id, currentDate);
-        }
         const { isHalfDayAm, isHalfDayPm, isCa2, isCa917, approvedMinutes, roleDisplay } = resolveCheckinShiftContext({
             user, userSchedule, currentTimeStr, isSunday: moment().utcOffset(7).day() === 0, defaultRole: 'Nhân viên', approvedLateLeave
         });

@@ -623,7 +623,7 @@
                             if (selectedType === 'LATE') updateLateQuotaUI();
                         }
                     } else {
-                        showError('Vui lòng đăng ký tài khoản chấm công trước!');
+                        showError(res.message || 'Vui lòng đăng ký tài khoản chấm công trước!');
                     }
                 })
                 .catch(err => {

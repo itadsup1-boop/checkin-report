@@ -19,7 +19,8 @@ export function createGetPersonalStats({ attendanceRepository, scheduleRepositor
         }
 
         const isAdmin = isSystemAdmin(telegramId) || user.role === 'admin';
-        if (!isAdmin && user.group_id !== group.id) {
+        const belongsToGroup = user.group_id === group.id || user.resolved_group_id === group.id;
+        if (!isAdmin && !belongsToGroup) {
             return { ok: false, status: 404, message: 'Tài khoản chưa được đăng ký trong nhóm này' };
         }
 
