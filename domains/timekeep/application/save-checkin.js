@@ -8,6 +8,7 @@ import { resolveCheckinShiftContext } from '../domain/checkin-role-display.js';
 import { parseGpsCoordinates, formatLocationLineHtml } from '../domain/location-rules.js';
 
 export function createSaveCheckin({
+    lookupAttendanceArea,
     checkinRepository, scheduleRepository, findEmployeeContext, isSystemAdmin,
     moment, fs, path, exec, bot, sendVideoToRoleGroup, sendPhotoToRoleGroup, uploadDir, syncSheets
 }) {
@@ -185,11 +186,15 @@ export function createSaveCheckin({
                 syncSheets().catch(e => console.error('Sheet sync error in checkout:', e));
             }
 
+            const area = lookupAttendanceArea?.(gps);
             return {
-                ok: true, isCheckout: true, message: 'Check-out thành công!', googleMapsUrl: gps.googleMapsUrl,
-                runBackgroundTask: () => convertAndSendMedia({
+                area, ok: true, isCheckout: true, message: 'Check-out thành công!', googleMapsUrl: gps.googleMapsUrl,
+                runBackgroundTask: async () => {
+                    gps.area = await area;
+                    return convertAndSendMedia({
                     ...media, telegramGroupId, user: { ...user, role: roleDisplay }, isCheckout: true, isMarketing, location: gps
-                })
+                    });
+                }
             };
         }
 
@@ -243,9 +248,12 @@ export function createSaveCheckin({
             ? (evalRes.isLate ? `Ghi nhận Check-in: Đi muộn (${evalRes.reason})` : 'Điểm danh (Check-in) đúng giờ thành công!')
             : 'Điểm danh (Check-in) thành công!';
         const monthStr = moment(currentDate).format('MM/YYYY');
+        const area = lookupAttendanceArea?.(gps);
         return {
+            area,
             ok: true, isCheckout: false, message: responseMessage, googleMapsUrl: gps.googleMapsUrl,
             runBackgroundTask: async () => {
+                gps.area = await area;
                 let monthlyStats = null;
                 try {
                     monthlyStats = await checkinRepository.getMonthlyAttendancePenaltyStats?.({ userId: user.id, groupId, date: currentDate });

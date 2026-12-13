@@ -38,7 +38,8 @@ export function registerCheckinRoutes({ botApp, multer, fs, path, uploadDir, sav
                 gpsMs: timing('gps_ms'), openToSubmitMs: timing('open_to_submit_ms'),
                 receiveMs: received - req.uploadStartedAt, saveMs: Date.now() - received
             }));
-            res.json({ success: true, message: result.message, isCheckout: Boolean(result.isCheckout), googleMapsUrl: result.googleMapsUrl });
+            const area = result.area ? await Promise.race([result.area, new Promise(resolve => setTimeout(resolve, 1100, ''))]) : '';
+            res.json({ success: true, message: result.message, isCheckout: Boolean(result.isCheckout), googleMapsUrl: result.googleMapsUrl, area });
             result.runBackgroundTask?.();
         } catch (error) {
             console.error('[Save Checkin Error]:', error);

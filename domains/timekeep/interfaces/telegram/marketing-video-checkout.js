@@ -23,7 +23,7 @@ export async function tryHandleMarketingCheckout({
     ctx, msg, telegramId, telegramGroupId, currentMedia, videoObj, isCheckoutRequest,
     policyInfo, effectiveDate, recentUserMedia, recentUserVideos, recentUserTexts,
     mediaCacheTtlMs, getVideo, checkinRepository, findEmployeeContext, syncSheets, moment,
-    location = null
+    location = null, lookupAttendanceArea
 }) {
     const msgMoment = moment.unix(msg.date || Math.floor(Date.now() / 1000)).utcOffset(7);
     const currentTimeStr = msgMoment.format('HH:mm:ss');
@@ -113,7 +113,7 @@ export async function tryHandleMarketingCheckout({
     recentUserMedia.delete(key);
 
     await ctx.reply(
-        formatMarketingCheckoutReply({ fullName: user.full_name, role: user.role, timeStr: timestampStr, location }),
+        formatMarketingCheckoutReply({ fullName: user.full_name, role: user.role, timeStr: timestampStr, location: { ...location, area: await lookupAttendanceArea?.(location) } }),
         { parse_mode: 'HTML', reply_to_message_id: msg.message_id }
     );
     return { handled: true, user, userSchedule };

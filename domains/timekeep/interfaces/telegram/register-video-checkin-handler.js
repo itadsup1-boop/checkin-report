@@ -7,7 +7,7 @@ import { resolveCheckinShiftContext } from '../../domain/checkin-role-display.js
 import { parseGpsCoordinates, formatLocationLineHtml } from '../../domain/location-rules.js';
 import { tryHandleMarketingCheckout } from './marketing-video-checkout.js';
 
-export function registerVideoCheckinHandler({ bot, checkinRepository, findEmployeeContext, syncSheets, moment }) {
+export function registerVideoCheckinHandler({ bot, checkinRepository, findEmployeeContext, syncSheets, moment, lookupAttendanceArea }) {
     const recentUserVideos = new Map();
     const recentUserTexts = new Map();
     const recentUserMedia = new Map();
@@ -71,6 +71,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             // Xử lý check-out dành riêng cho Marketing
             if (isMarketing) {
                 const checkoutOutcome = await tryHandleMarketingCheckout({
+                    lookupAttendanceArea,
                     ctx, msg, telegramId, telegramGroupId, currentMedia, videoObj, isCheckoutRequest,
                     policyInfo, effectiveDate, recentUserMedia, recentUserVideos, recentUserTexts,
                     mediaCacheTtlMs: VIDEO_CACHE_TTL, getVideo, checkinRepository, findEmployeeContext, syncSheets, moment,
@@ -238,7 +239,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
                 recentUserLocations.delete(locKey);
 
                 await ctx.reply(
-                    formatMarketingCheckinReply({ fullName: user.full_name, role: roleDisplay, timeStr: timestampStr, evaluation: evalRes, location: resolvedLoc }),
+                    formatMarketingCheckinReply({ fullName: user.full_name, role: roleDisplay, timeStr: timestampStr, evaluation: evalRes, location: { ...resolvedLoc, area: await lookupAttendanceArea?.(resolvedLoc) } }),
                     { parse_mode: 'HTML', reply_to_message_id: msg.message_id }
                 );
                 return next();
@@ -273,7 +274,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             await ctx.reply(
                 `<b>ĐÃ GHI NHẬN CHECK-IN VIDEO THÀNH CÔNG</b>\n` +
                 `<b>Nhân viên:</b> ${user.full_name} (${user.role || 'Nhân viên'})\n` +
-                `<b>Giờ vào:</b> ${timestampStr}${replyNote}${formatLocationLineHtml(resolvedLoc)}`,
+                `<b>Giờ vào:</b> ${timestampStr}${replyNote}${formatLocationLineHtml({ ...resolvedLoc, area: await lookupAttendanceArea?.(resolvedLoc) })}`,
                 { parse_mode: 'HTML', reply_to_message_id: msg.message_id }
             );
         } catch (err) {

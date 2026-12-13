@@ -38,7 +38,9 @@ export function parseGpsCoordinates(latRaw, lngRaw, accuracyRaw = null) {
 
 export function formatLocationLineHtml(location, label = 'Vị trí') {
     if (!location?.googleMapsUrl) return '';
-    const coords = `${Number(location.latitude).toFixed(5)}, ${Number(location.longitude).toFixed(5)}`;
+    const area = location.area?.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
     const accText = Number.isFinite(location.accuracy) ? ` (±${Math.round(location.accuracy)}m)` : '';
-    return `\n<b>${label}:</b> <a href="${location.googleMapsUrl}">Xem Google Maps</a> (${coords}${accText})`;
+    const title = area ? 'Gần ' + area : 'Xem Google Maps';
+    const source = area ? ' · <a href="https://www.openstreetmap.org/copyright">© OpenStreetMap</a>' : '';
+    return `\n<b>${label}:</b> <a href="${location.googleMapsUrl}">${title}</a>${accText}${source}`;
 }

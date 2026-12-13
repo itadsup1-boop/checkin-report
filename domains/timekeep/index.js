@@ -66,6 +66,37 @@ import { registerAttendanceCron } from './interfaces/cron/register-attendance-cr
 import { registerSundayReminderCrons } from './interfaces/cron/register-sunday-reminder-crons.js';
 import { registerWeeklyPenaltyCron } from './interfaces/cron/register-weekly-penalty-cron.js';
 
+// Only rounded cells leave this server. Never send Telegram or employee data.
+const areaCache = new Map();
+export async function lookupAttendanceArea(location, request = fetch) {
+    if (!location?.valid) return '';
+    const lat = location.latitude.toFixed(3);
+    const lon = location.longitude.toFixed(3);
+    const key = lat + ',' + lon;
+    const cached = areaCache.get(key);
+    if (cached?.until > Date.now()) return cached.value;
+    if (areaCache.size >= 512) areaCache.delete(areaCache.keys().next().value);
+    const entry = { until: Date.now() + 30000 };
+    entry.value = (async () => {
+        try {
+            const res = await request('https://photon.komoot.io/reverse?lat=' + lat + '&lon=' + lon + '&limit=1&radius=0.3', {
+                signal: AbortSignal.timeout(2300), headers: { 'Accept-Language': 'vi' }
+            });
+            if (!res.ok) return '';
+            const p = (await res.json()).features?.[0]?.properties;
+            if (!p) return '';
+            const street = p.street || (p.osm_key === 'highway' ? p.name : '');
+            const parts = [street, p.district || p.locality, p.city || p.county || p.state]
+                .filter(v => typeof v === 'string' && v.trim()).map(v => v.trim());
+            const name = [...new Set(parts)].join(', ').slice(0, 100);
+            if (name) entry.until = Date.now() + 86400000;
+            return name;
+        } catch { return ''; }
+    })();
+    areaCache.set(key, entry);
+    return entry.value;
+}
+
 export function registerTimekeepModule({
     botApp,
     bot,
@@ -148,6 +179,7 @@ export function registerTimekeepModule({
         pool, isSystemAdmin, isManager: schedules.isManager, moment, syncSheets: syncAllTimekeepSheets
     });
     const { saveCheckin } = createSaveCheckin({
+        lookupAttendanceArea,
         checkinRepository: checkins, scheduleRepository: schedules, findEmployeeContext, isSystemAdmin,
         moment, fs, path, exec, bot, sendVideoToRoleGroup, sendPhotoToRoleGroup, uploadDir: checkinUploadDir, syncSheets: syncAllTimekeepSheets
     });
@@ -196,6 +228,7 @@ export function registerTimekeepModule({
     if (bot) {
         registerLeaveApprovalActions({ bot, requireGroupRole, reviewLeaveRequest, excusePenalty });
         registerVideoCheckinHandler({
+            lookupAttendanceArea,
             bot, checkinRepository: checkins, findEmployeeContext, syncSheets: syncAllTimekeepSheets, moment
         });
         registerLateReportHandler({ bot, findEmployeeContext, saveLeaveRequest, moment, scheduleRepository: schedules });

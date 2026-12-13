@@ -6,6 +6,32 @@ import { registerVideoCheckinHandler } from '../interfaces/telegram/register-vid
 import { createGetScheduleView } from '../application/get-schedule-view.js';
 import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
+import { lookupAttendanceArea } from '../index.js';
+import { parseGpsCoordinates, formatLocationLineHtml } from '../domain/location-rules.js';
+
+test('Tra tên gần đúng một lần, chỉ gửi tọa độ làm tròn, giữ ghim chính xác', async () => {
+    const gps = parseGpsCoordinates(21.012345, 105.876543, 20);
+    let calls = 0;
+    const request = async url => {
+        calls++;
+        assert.equal(url, 'https://photon.komoot.io/reverse?lat=21.012&lon=105.877&limit=1&radius=0.3');
+        return { ok: true, json: async () => ({ features: [{ properties: { street: 'Xã Đàn & <A>', city: 'Hà Nội' } }] }) };
+    };
+    gps.area = await lookupAttendanceArea(gps, request);
+    assert.equal(await lookupAttendanceArea(gps, request), gps.area);
+    assert.equal(calls, 1);
+    const html = formatLocationLineHtml(gps);
+    assert.match(html, /Gần Xã Đàn &amp; &lt;A&gt;, Hà Nội/);
+    assert.ok(html.includes(gps.googleMapsUrl));
+    assert.doesNotMatch(html.replace(gps.googleMapsUrl, ''), /21\.012/);
+});
+
+test('Lỗi bản đồ vẫn có liên kết GPS', async () => {
+    const gps = parseGpsCoordinates(20, 105);
+    gps.area = await lookupAttendanceArea(gps, async () => { throw new Error('timeout'); });
+    assert.equal(gps.area, '');
+    assert.match(formatLocationLineHtml(gps), /Xem Google Maps/);
+});
 
 test('Mini App chỉ gửi một lần, không dùng tọa độ cũ hoặc phản hồi GPS đến trễ', async () => {
     const html = readFileSync(new URL('../../../apps/bot/public/checkin_upload.html', import.meta.url), 'utf8');

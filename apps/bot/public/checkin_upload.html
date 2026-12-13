@@ -54,6 +54,7 @@
     </div>
     <section id="done" hidden><b>✓</b><h2 id="result"></h2><p id="stamp"></p>
         <a id="map" rel="noopener noreferrer" target="_blank">Xem Google Maps</a>
+        <small id="source" hidden><a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap</a></small>
         <button class="primary" id="close">Đóng</button>
     </section>
 </main>
@@ -339,6 +340,10 @@
                 text('result', (data.isCheckout ? 'Check-out' : 'Check-in') + ' thành công');
                 text('stamp', data.message || 'Đã ghi nhận');
                 el('map').href = 'https://maps.google.com/?q=' + currentLatitude + ',' + currentLongitude;
+                if (data.area) {
+                    text('map', 'Gần ' + data.area);
+                    el('source').hidden = false;
+                }
             } catch {
                 showError('Chưa nhận được xác nhận. Kiểm tra nhóm trước khi gửi lại.');
             } finally {
