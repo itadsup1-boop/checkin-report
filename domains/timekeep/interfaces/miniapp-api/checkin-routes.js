@@ -18,14 +18,27 @@ export function registerCheckinRoutes({ botApp, multer, fs, path, uploadDir, sav
     });
     const uploadCheckin = multer({ storage: checkinStorage, limits: { fileSize: 200 * 1024 * 1024 } });
 
-    botApp.post('/api/timekeep/checkin/save', uploadCheckin.single('video_file'), async (req, res) => {
+    botApp.post('/api/timekeep/checkin/save', (req, res, next) => {
+        req.uploadStartedAt = Date.now();
+        next();
+    }, uploadCheckin.single('video_file'), async (req, res) => {
         try {
+            const received = Date.now();
             const result = await saveCheckin(req);
             if (!result.ok) {
                 return res.status(result.status).json({ success: false, message: result.message });
             }
 
-            res.json({ success: true, message: result.message, isCheckout: Boolean(result.isCheckout) });
+            const timing = key => {
+                const n = Number(req.body?.[key]);
+                return Number.isFinite(n) && n >= 0 && n < 3600000 ? Math.round(n) : null;
+            };
+            console.log('[Attendance timing]', JSON.stringify({
+                mode: result.isCheckout ? 'out' : 'in', bytes: req.file?.size,
+                gpsMs: timing('gps_ms'), openToSubmitMs: timing('open_to_submit_ms'),
+                receiveMs: received - req.uploadStartedAt, saveMs: Date.now() - received
+            }));
+            res.json({ success: true, message: result.message, isCheckout: Boolean(result.isCheckout), googleMapsUrl: result.googleMapsUrl });
             result.runBackgroundTask?.();
         } catch (error) {
             console.error('[Save Checkin Error]:', error);

@@ -125,7 +125,7 @@ export function registerTimekeepModule({
         repository: schedules, syncSheets: syncAllTimekeepSheets
     });
     const exportDailySheet = createExportDailySheet({
-        repository: attendance, sheetWriter: exportSheet
+        repository: attendance, sheetWriter: exportSheet, syncExisting: syncAllTimekeepSheets
     });
 
     const { getScheduleView } = createGetScheduleView({

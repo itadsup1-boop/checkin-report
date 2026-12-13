@@ -3,6 +3,21 @@ import assert from 'node:assert/strict';
 import moment from 'moment';
 import { registerVideoCheckinHandler } from '../interfaces/telegram/register-video-checkin-handler.js';
 
+test('Câu hỏi trả lời ảnh của bot không kích hoạt chấm công hay yêu cầu GPS', async () => {
+    let handler;
+    let calls = 0;
+    registerVideoCheckinHandler({
+        bot: { on: (_, fn) => { handler = fn; } },
+        checkinRepository: { findGroupPolicy() { calls++; } }
+    });
+    for (const text of ['em check out mất bao nhiêu giây', 'check out', 'check in', 'tại sao lại yêu cầu?']) {
+        await handler({ chat: { id: -100, type: 'supergroup' }, message: {
+            from: { id: 1 }, text, reply_to_message: { from: { id: 2, is_bot: true }, photo: [{ file_id: 'old' }] }
+        }, reply() { calls++; } }, () => {});
+    }
+    assert.equal(calls, 0);
+});
+
 test('registerVideoCheckinHandler ghi nhận check-in thành công khi gửi animation (GIF) kèm caption check-in (Clinic group)', async () => {
     let registeredEvents = null;
     let handler = null;

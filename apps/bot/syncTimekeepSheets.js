@@ -1,3 +1,4 @@
+import { runGatedWrite } from '../../packages/shared/sheet-write-gate.js';
 import { getDocById } from './sheetManager.js';
 import pool from '../../packages/database/index.js';
 import { computeRowsHash, createSheetSyncState } from './sheet-sync-state.js';
@@ -5,7 +6,7 @@ import { isExcludedSheetEmployee } from '../../packages/shared/excluded-employee
 import moment from 'moment';
 
 
-const HEADERS = ['STT', 'Họ và tên', 'Nhóm / Chi nhánh', 'Chức vụ', 'Ngày', 'Giờ Check-in', 'Trạng thái', 'Ghi chú Admin', 'Tổng Tiền Phạt', 'Lý do Phạt'];
+const HEADERS = ['STT', 'Họ và tên', 'Nhóm / Chi nhánh', 'Chức vụ', 'Ngày', 'Giờ Check-in', 'Trạng thái', 'Ghi chú Admin', 'Tổng Tiền Phạt', 'Lý do Phạt', 'Giờ Check-out'];
 
 const syncState = createSheetSyncState({ pool });
 
@@ -46,6 +47,7 @@ export async function syncAllTimekeepSheets() {
 }
 
 async function runTimekeepSync() {
+    let failures = 0;
     const spreadsheetId = process.env.TIMEKEEP_SPREADSHEET_ID;
     const todayStr = moment().utcOffset(7).format('YYYY-MM-DD');
 
@@ -56,11 +58,11 @@ async function runTimekeepSync() {
             if (doc) {
                 await doc.loadInfo();
                 await syncMasterSheet(doc, todayStr);
-                await syncIndividualSheets(doc, todayStr);
+                failures += await syncIndividualSheets(doc, todayStr);
                 console.log('[SHEET SYNC] Đồng bộ Master Sheet thành công!');
             }
         } catch (e) {
-            console.error('[SHEET SYNC Master Err]:', e.message);
+            failures++; console.error('[SHEET SYNC Master Err]:', e.message);
         }
     }
 
@@ -83,64 +85,50 @@ async function runTimekeepSync() {
                 if (!groupDoc) continue;
                 await groupDoc.loadInfo();
                 await syncMasterSheet(groupDoc, todayStr, g.telegram_group_id);
-                await syncIndividualSheets(groupDoc, todayStr, g.telegram_group_id);
+                failures += await syncIndividualSheets(groupDoc, todayStr, g.telegram_group_id);
                 console.log(`[SHEET SYNC] Đã đồng bộ Google Sheet riêng cho nhóm ${g.group_name} (${g.kpi_sheet_id})`);
             } catch (err) {
-                console.error(`[SHEET SYNC Group Err - ${g.group_name}]:`, err.message);
+                failures++; console.error(`[SHEET SYNC Group Err - ${g.group_name}]:`, err.message);
             }
         }
     } catch (err) {
-        console.error('[SHEET SYNC Custom Groups Query Err]:', err.message);
+        failures++; console.error('[SHEET SYNC Custom Groups Query Err]:', err.message);
     }
 
+    if (failures) return { success: false, message: 'Chưa đồng bộ đủ bảng chấm công' };
     return { success: true, message: 'Đã hoàn tất đồng bộ Google Sheets' };
 }
 
-// Định dạng hàng tiêu đề: Nền màu VÀNG (#FFFF00), chữ in đậm.
-// Tốn 2 lệnh ghi (setHeaderRow + saveUpdatedCells) nên CHỈ gọi khi tạo sheet mới.
-async function formatYellowHeader(sheet) {
-    await sheet.setHeaderRow(HEADERS);
-    try {
-        await sheet.loadCells('A1:J1');
-        for (let c = 0; c < HEADERS.length; c++) {
-            const cell = sheet.getCell(0, c);
-            cell.backgroundColor = { red: 1, green: 1, blue: 0 };
-            cell.textFormat = { bold: true, fontSize: 11 };
+// Ghi một lần vào các dòng thay đổi. Chỉ quản lý A:K của các tab chấm công có sẵn.
+export async function writeAttendanceRows(doc, sheet, rows) {
+    const before = await sheet.getCellsInRange('A1:K', { valueRenderOption: 'FORMULA' }) || [];
+    const header = before[0] || [];
+    if (HEADERS.slice(0, 10).some((h,i) => header[i] !== h) ||
+        (header[10] && header[10] !== HEADERS[10]) ||
+        (!header[10] && before.some(row => row[10])) ||
+        before.some(row => row.some(v => typeof v === 'string' && v.startsWith('=')))) {
+        throw Error('Không ghi đè bảng có tiêu đề khác hoặc công thức trong A:K');
+    }
+    const next = [HEADERS, ...rows.map(r => HEADERS.map(h => r[h] ?? ''))];
+    if (next.length === 1 && before.length > 1) throw Error('Tạm ngừng ghi bảng chấm công rỗng');
+    if (next.length > sheet.rowCount) await sheet.resize({ rowCount: next.length + 200, columnCount: sheet.columnCount });
+    const data = [];
+    let block;
+    for (let i = 0; i < Math.max(before.length, next.length); i++) {
+        const values = next[i] || HEADERS.map(() => '');
+        if (values.every((v,c) => String(v) === String(before[i]?.[c] ?? ''))) {
+            block = null;
+            continue;
         }
-        await sheet.saveUpdatedCells();
-    } catch (e) {
-        console.error('Lỗi định dạng màu header:', e.message);
-    }
-}
-
-/**
- * Bảo đảm sheet có đúng hàng tiêu đề, tốn ÍT lệnh ghi nhất có thể.
- *
- * Trước đây mỗi lượt đồng bộ đều tô lại header cho từng nhân sự, tức 2 lệnh ghi
- * × 18 người = 36 lệnh ghi hoàn toàn thừa (tiêu đề có đổi bao giờ đâu). Đó là
- * nguyên nhân chính gây lỗi 429 Quota exceeded.
- *
- * Giờ: sheet mới thì tạo header + tô vàng; sheet cũ chỉ ĐỌC header, và chỉ ghi
- * lại khi tiêu đề thực sự lệch.
- */
-async function ensureHeaderRow(sheet, { isNew }) {
-    if (isNew) {
-        await formatYellowHeader(sheet);
-        return;
-    }
-
-    try {
-        await sheet.loadHeaderRow();
-        const current = sheet.headerValues || [];
-        const same = current.length >= HEADERS.length
-            && HEADERS.every((header, index) => current[index] === header);
-        if (!same) {
-            await sheet.setHeaderRow(HEADERS);
+        if (!block) {
+            block = { range: "'" + sheet.title.replaceAll("'", "''") + "'!A" + (i+1), values: [] };
+            data.push(block);
         }
-    } catch (e) {
-        // Sheet chưa có hàng tiêu đề hợp lệ -> đặt lại.
-        await sheet.setHeaderRow(HEADERS);
+        block.values.push(values);
     }
+    if (data.length) await runGatedWrite(() => doc.sheetsApi.post('values:batchUpdate', {
+        json: { valueInputOption: 'RAW', data }
+    }).then(res => res.json()));
 }
 
 function parseAttendanceRow(shift_type, check_in_time, checkin_status, attendanceResult) {
@@ -209,7 +197,7 @@ async function syncMasterSheet(doc, todayStr, targetGroupId = null) {
             d.date::date::text AS date,
             s.shift_type,
             s.updated_by,
-            c.check_in_time,
+            c.check_in_time, c.checkout_time,
             c.status AS checkin_status,
             c.admin_note,
             ds.result AS attendance_result,
@@ -235,28 +223,13 @@ async function syncMasterSheet(doc, todayStr, targetGroupId = null) {
               COALESCE(gm.status, 'ACTIVE') <> 'PAUSED'
               OR d.date::date < COALESCE(gm.paused_at::date, CURRENT_DATE)
           )
-        GROUP BY e.id, e.full_name, e.role, e.need_report, e.is_exempt_checkin, g.group_name, d.date, s.shift_type, s.updated_by, c.check_in_time, c.status, c.admin_note, ds.result
+        GROUP BY e.id, e.full_name, e.role, e.need_report, e.is_exempt_checkin, g.group_name, d.date, s.shift_type, s.updated_by, c.check_in_time, c.checkout_time, c.status, c.admin_note, ds.result
         ORDER BY d.date::date ASC, g.group_name ASC, e.full_name ASC
     `;
     const res = await pool.query(query, [todayStr, targetGroupId]);
 
     let sheetMaster = doc.sheetsByTitle['Tổng Hợp Chấm Công'] || doc.sheetsByTitle['Lịch Tổng'];
-    let masterIsNew = false;
-    if (!sheetMaster) {
-        const firstSheet = doc.sheetsByIndex[0];
-        if (firstSheet && (firstSheet.title === 'Trang tính1' || firstSheet.title === 'Sheet1')) {
-            sheetMaster = firstSheet;
-            await sheetMaster.updateProperties({ title: 'Tổng Hợp Chấm Công' });
-            masterIsNew = true;
-        } else {
-            sheetMaster = await doc.addSheet({
-                title: 'Tổng Hợp Chấm Công'
-            });
-            masterIsNew = true;
-        }
-    }
-
-    await ensureHeaderRow(sheetMaster, { isNew: masterIsNew });
+    if (!sheetMaster) throw Error('Thiếu tab tổng hợp chấm công');
 
     const masterRows = res.rows.reduce((acc, r) => {
         // Lọc nhân sự loại trừ khỏi sheet
@@ -265,7 +238,7 @@ async function syncMasterSheet(doc, todayStr, targetGroupId = null) {
         }
 
         // Lọc người được miễn điểm danh (chỉ in lên sheet khi có check_in_time)
-        if (r.is_exempt_checkin === true && !r.check_in_time) {
+        if (r.is_exempt_checkin === true && !r.check_in_time && !r.checkout_time) {
             return acc;
         }
 
@@ -285,6 +258,7 @@ async function syncMasterSheet(doc, todayStr, targetGroupId = null) {
             'Chức vụ': r.role || '',
             'Ngày': r.date || '',
             'Giờ Check-in': checkinTimeStr,
+            'Giờ Check-out': r.checkout_time ? moment(r.checkout_time).utcOffset(7).format('HH:mm:ss') : '',
             'Trạng thái': statusStr,
             'Ghi chú Admin': note,
             'Tổng Tiền Phạt': r.total_penalty > 0 ? r.total_penalty : '',
@@ -299,10 +273,7 @@ async function syncMasterSheet(doc, todayStr, targetGroupId = null) {
     const masterKey = `${doc.spreadsheetId}:master:${targetGroupId || 'all'}`;
     const masterHash = computeRowsHash(masterRows);
     if (!(await syncState.hasSameContent(masterKey, masterHash))) {
-        await sheetMaster.clearRows();
-        if (masterRows.length > 0) {
-            await sheetMaster.addRows(masterRows);
-        }
+        await writeAttendanceRows(doc, sheetMaster, masterRows);
         await syncState.saveContent(masterKey, masterHash);
     }
 }
@@ -324,18 +295,14 @@ async function syncIndividualSheets(doc, todayStr, targetGroupId = null) {
     `;
     const empRes = await pool.query(empQuery, [targetGroupId]);
 
-    // Xóa các tab cá nhân thuộc danh sách loại trừ nếu từng được tạo trước đây
-    for (const [title, s] of Object.entries(doc.sheetsByTitle)) {
-        if (isExcludedSheetEmployee(title)) {
-            try {
-                console.log(`[SHEET SYNC] Đang xóa tab nhân sự loại trừ "${title}"`);
-                await s.delete();
-            } catch (err) {
-                console.warn(`[SHEET SYNC] Không thể xóa tab "${title}":`, err.message);
-            }
-        }
+    let incomplete = 0;
+    const seen = new Set();
+    const ambiguous = new Set();
+    for (const emp of empRes.rows) {
+        const name = emp.full_name.replace(/[\/*?:\[\]]/g, '').trim().substring(0,80).toLowerCase();
+        if (seen.has(name)) ambiguous.add(name);
+        seen.add(name);
     }
-
     for (const emp of empRes.rows) {
         if (isExcludedSheetEmployee(emp.full_name)) continue;
 
@@ -346,46 +313,17 @@ async function syncIndividualSheets(doc, todayStr, targetGroupId = null) {
         try {
             // Check case-insensitive to avoid Google API 400 error
             let sheetEmp = Object.values(doc.sheetsByTitle).find(s => s.title.toLowerCase() === cleanName.toLowerCase());
-            let sheetEmpIsNew = false;
-
-            // If it exists but we already processed someone with this name (or it's a duplicate),
-            // and we want separate sheets... actually if we just use the existing sheet, their data might mix.
-            // But to quickly fix the crash, if sheetEmp exists, we just use it (mixing data, but avoids 400 error).
-            // To be safe, if we haven't seen this name, we use it. If we have, we should append ID.
-            if (!sheetEmp) {
-                try {
-                    sheetEmp = await doc.addSheet({
-                        title: cleanName
-                    });
-                    sheetEmpIsNew = true;
-                    await new Promise(r => setTimeout(r, 1000));
-                    // Add to sheetsByTitle to prevent next iteration from missing it
-                    doc.sheetsByTitle[cleanName] = sheetEmp;
-                } catch (addErr) {
-                    if (addErr.message && addErr.message.includes('already exists')) {
-                        // Fallback if google says it exists despite our check
-                        sheetEmp = Object.values(doc.sheetsByTitle).find(s => s.title.toLowerCase() === cleanName.toLowerCase());
-                        if (!sheetEmp) {
-                            cleanName = cleanName + ' - ' + emp.id.substring(0, 4);
-                            sheetEmp = await doc.addSheet({ title: cleanName });
-                            sheetEmpIsNew = true;
-                            doc.sheetsByTitle[cleanName] = sheetEmp;
-                            await new Promise(r => setTimeout(r, 1000));
-                        }
-                    } else {
-                        throw addErr;
-                    }
-                }
+            if (!sheetEmp || ambiguous.has(cleanName.toLowerCase())) {
+                incomplete++;
+                continue;
             }
-
-            await ensureHeaderRow(sheetEmp, { isNew: sheetEmpIsNew });
 
             const detailQuery = `
                 SELECT 
                     d.date::date::text AS date,
                     s.shift_type, 
                     s.updated_by,
-                    c.check_in_time, 
+                    c.check_in_time, c.checkout_time, 
                     c.status AS checkin_status, 
                     c.admin_note,
                     ds.result AS attendance_result,
@@ -406,14 +344,14 @@ async function syncIndividualSheets(doc, todayStr, targetGroupId = null) {
                       COALESCE(gm.status, 'ACTIVE') <> 'PAUSED'
                       OR d.date::date < COALESCE(gm.paused_at::date, CURRENT_DATE)
                   )
-                GROUP BY d.date, s.shift_type, s.updated_by, c.check_in_time, c.status, c.admin_note, ds.result
+                GROUP BY d.date, s.shift_type, s.updated_by, c.check_in_time, c.checkout_time, c.status, c.admin_note, ds.result
                 ORDER BY d.date::date ASC
             `;
             const detailRes = await pool.query(detailQuery, [emp.id, todayStr]);
 
             const empRows = detailRes.rows.reduce((acc, r) => {
                 // Lọc người được miễn điểm danh (chỉ in lên sheet khi có check_in_time)
-                if (emp.is_exempt_checkin === true && !r.check_in_time) {
+                if (emp.is_exempt_checkin === true && !r.check_in_time && !r.checkout_time) {
                     return acc;
                 }
 
@@ -432,6 +370,7 @@ async function syncIndividualSheets(doc, todayStr, targetGroupId = null) {
                     'Chức vụ': emp.role || '',
                     'Ngày': r.date || '',
                     'Giờ Check-in': checkinTimeStr,
+                    'Giờ Check-out': r.checkout_time ? moment(r.checkout_time).utcOffset(7).format('HH:mm:ss') : '',
                     'Trạng thái': statusStr,
                     'Ghi chú Admin': note,
                     'Tổng Tiền Phạt': r.total_penalty > 0 ? r.total_penalty : '',
@@ -445,16 +384,14 @@ async function syncIndividualSheets(doc, todayStr, targetGroupId = null) {
             const empKey = `${doc.spreadsheetId}:emp:${emp.id}`;
             const empHash = computeRowsHash(empRows);
             if (!(await syncState.hasSameContent(empKey, empHash))) {
-                await sheetEmp.clearRows();
-                if (empRows.length > 0) {
-                    await sheetEmp.addRows(empRows);
-                }
+                await writeAttendanceRows(doc, sheetEmp, empRows);
                 await syncState.saveContent(empKey, empHash);
             }
 
-            await new Promise(r => setTimeout(r, 2000));
+
         } catch (err) {
-            console.error(`[SHEET SYNC] Lỗi sync cá nhân cho ${cleanName}:`, err.message);
+            incomplete++; console.error('[SHEET SYNC] Lỗi bảng cá nhân', err.code || err.name);
         }
     }
+    return incomplete;
 }

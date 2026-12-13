@@ -49,9 +49,10 @@ export function createSummarizeDailyKpi({ repository, bot, moment, sheetSync }) 
                 }
 
                 // 2. Ghi nhận trạng thái chốt sổ (ĐỦ / THIẾU) vào Google Sheet
+                let synced = false;
                 if (sheetSync?.syncDailyClosing) {
                     try {
-                        await sheetSync.syncDailyClosing(group.telegram_group_id, {
+                        synced = await sheetSync.syncDailyClosing(group.telegram_group_id, {
                             dateStr: displayDate,
                             closingList: results,
                             targetPoints: kpiTarget
@@ -73,7 +74,8 @@ export function createSummarizeDailyKpi({ repository, bot, moment, sheetSync }) 
                         parse_mode: 'HTML'
                     });
                 }
-                console.log(`[Retail Checkin] Đã hoàn tất chốt sổ 20:00 cho nhóm ${group.group_name} (${group.telegram_group_id})`);
+                if (synced) console.log('[Retail Checkin] Đã chốt sổ và đồng bộ Sheet 20:00');
+                else console.warn('[Retail Checkin] Đã chốt sổ nhưng chưa xác nhận đồng bộ đủ các tab');
             } catch (err) {
                 console.error(`[Retail Checkin Summary Error] Nhóm ${group.telegram_group_id}:`, err.message || err);
             }

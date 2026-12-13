@@ -24,6 +24,14 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             const telegramId = msg.from.id.toString();
             const telegramGroupId = ctx.chat.id.toString();
             const textOrCaption = (msg.caption || msg.text || '').trim();
+            const locKey = `${telegramGroupId}:${telegramId}`;
+            // Trả lời bài báo công là hội thoại. Không lấy ảnh, GPS hoặc video của người khác.
+            const reply = msg.reply_to_message;
+            const ownReply = reply && !reply.from?.is_bot && String(reply.from?.id) === telegramId;
+            if (msg.text && !msg.location && !getVideo(msg) && !msg.photo) {
+                if (reply && !ownReply) return next();
+                if (!/^(?:(?:em|mình|tôi)\s+)?[\/#]?(?:check(?:[ -]?(?:in|out))?|chekin|cekin|điểm danh|diem danh)(?:@\w+)?(?:\s+(?:ạ|nha|nhé))?[.!]*$/iu.test(textOrCaption)) return next();
+            }
             const isCheckoutRequest = isCheckoutTrigger(textOrCaption);
 
             let policyInfo = null;
@@ -37,13 +45,12 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             const currentMedia = videoObj || photoObj;
 
             if (currentMedia) {
-                recentUserMedia.set(telegramId, {
+                recentUserMedia.set(locKey, {
                     fileId: currentMedia.file_id, mediaObj: currentMedia,
                     type: videoObj ? 'video' : 'photo', timestamp: Date.now(), messageId: msg.message_id
                 });
             }
 
-            const locKey = `${telegramGroupId}:${telegramId}`;
             if (msg.location) {
                 const parsedLoc = parseGpsCoordinates(msg.location.latitude, msg.location.longitude, msg.location.horizontal_accuracy);
                 if (parsedLoc.valid) recentUserLocations.set(locKey, { ...parsedLoc, timestamp: Date.now() });
@@ -54,7 +61,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             }
             const cachedLoc = recentUserLocations.get(locKey);
             const resolvedLoc = msg.location ? parseGpsCoordinates(msg.location.latitude, msg.location.longitude, msg.location.horizontal_accuracy)
-                : (msg.reply_to_message?.location ? parseGpsCoordinates(msg.reply_to_message.location.latitude, msg.reply_to_message.location.longitude, msg.reply_to_message.location.horizontal_accuracy)
+                : (ownReply && reply.location && Math.abs(Date.now() - reply.date * 1000) <= VIDEO_CACHE_TTL ? parseGpsCoordinates(reply.location.latitude, reply.location.longitude, reply.location.horizontal_accuracy)
                     : (cachedLoc && (Date.now() - cachedLoc.timestamp) <= VIDEO_CACHE_TTL ? cachedLoc : { valid: false }));
 
             const isMarketing = policyInfo && isMarketingPolicy(policyInfo.attendance_policy);
@@ -73,6 +80,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
                     recentUserLocations.delete(locKey);
                     return next();
                 }
+                if (isCheckoutRequest) return next();
             }
 
             // ==========================================
@@ -82,12 +90,12 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             const isEditedCheck = !!ctx.editedMessage;
 
             if (videoObj) {
-                recentUserVideos.set(telegramId, { videoObj, timestamp: Date.now(), msgDate: msg.date });
+                recentUserVideos.set(locKey, { videoObj, timestamp: Date.now(), msgDate: msg.date });
             }
 
             const hasCheckinKeyword = str => /check|chekin|cekin|chek|chếch|chech|điểm danh|diem danh/i.test(String(str || ''));
             if (hasCheckinKeyword(textOrCaption)) {
-                recentUserTexts.set(telegramId, { text: textOrCaption, timestamp: Date.now(), msgDate: msg.date });
+                recentUserTexts.set(locKey, { text: textOrCaption, timestamp: Date.now(), msgDate: msg.date });
             }
 
             if (!videoObj && msg.reply_to_message) {
@@ -99,7 +107,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             }
 
             if (!videoObj) {
-                const cached = recentUserVideos.get(telegramId);
+                const cached = recentUserVideos.get(locKey);
                 if (cached && (Date.now() - cached.timestamp) <= VIDEO_CACHE_TTL) {
                     videoObj = cached.videoObj;
                     isCachedCheck = true;
@@ -107,7 +115,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             }
             let hasCheck = hasCheckinKeyword(textOrCaption);
             if (!hasCheck) {
-                const cachedText = recentUserTexts.get(telegramId);
+                const cachedText = recentUserTexts.get(locKey);
                 if (cachedText && (Date.now() - cachedText.timestamp) <= VIDEO_CACHE_TTL) {
                     hasCheck = true;
                     isCachedTextCheck = true;
@@ -117,7 +125,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             if (!videoObj) {
                 const isPhotoCheckin = Boolean(
                     (photoObj && hasCheck) ||
-                    (msg.reply_to_message?.photo && hasCheck)
+                    (ownReply && reply.photo && hasCheck)
                 );
                 if (isPhotoCheckin && !isCheckoutRequest) {
                     await ctx.reply(
@@ -132,8 +140,8 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
 
             if (!resolvedLoc.valid) {
                 await ctx.reply(
-                    `<b>${msg.from.first_name || 'Bạn'}</b> ơi, Check-in bắt buộc phải gắn <b>vị trí Google Maps</b>!\n` +
-                    `• Gõ <code>/start</code> rồi bấm nút <b>Check-in</b> (tự động lấy GPS), hoặc gửi <b>Vị trí (Location)</b> trước khi gửi video.`,
+                    `Chưa nhận được vị trí cho lượt này. Mở /menu → <b>Check-in</b> và cho phép định vị. Ứng dụng tự gắn Google Maps, không cần gửi link.\n` +
+                    `Nếu chấm công trực tiếp trong chat, gửi <b>Vị trí</b> trước video.`,
                     { parse_mode: 'HTML', reply_to_message_id: msg.message_id }
                 );
                 return next();
@@ -152,7 +160,7 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
             if (isReplyCheck && msg.reply_to_message) {
                 msgDate = msg.reply_to_message.date;
             } else if (isCachedCheck) {
-                const cached = recentUserVideos.get(telegramId);
+                const cached = recentUserVideos.get(locKey);
                 if (cached) msgDate = Math.floor(cached.timestamp / 1000);
             } else if (isCachedTextCheck) {
                 msgDate = msg.date || Math.floor(Date.now() / 1000);
@@ -225,8 +233,8 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
                 }
 
                 if (typeof syncSheets === 'function') syncSheets().catch(e => console.error('[Sheet sync error in checkin]:', e));
-                recentUserVideos.delete(telegramId);
-                recentUserTexts.delete(telegramId);
+                recentUserVideos.delete(locKey);
+                recentUserTexts.delete(locKey);
                 recentUserLocations.delete(locKey);
 
                 await ctx.reply(
@@ -252,8 +260,8 @@ export function registerVideoCheckinHandler({ bot, checkinRepository, findEmploy
                 latitude: resolvedLoc.latitude, longitude: resolvedLoc.longitude, googleMapsUrl: resolvedLoc.googleMapsUrl
             });
             if (typeof syncSheets === 'function') syncSheets().catch(e => console.error('Sheet sync error:', e));
-            recentUserVideos.delete(telegramId);
-            recentUserTexts.delete(telegramId);
+            recentUserVideos.delete(locKey);
+            recentUserTexts.delete(locKey);
             recentUserLocations.delete(locKey);
 
             let replyNote = '';

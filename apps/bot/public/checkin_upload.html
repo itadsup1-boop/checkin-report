@@ -489,6 +489,7 @@
         }
 
         let locatedAt = 0;
+        let gpsMs = null;
         let sending = false;
         let preparing = false;
         let previewUrl = '';
@@ -497,6 +498,7 @@
         function requestGpsLocation() {
             if (isLocating || sending) return;
             isLocating = true;
+            const gpsStart = performance.now();
             locatedAt = 0;
             currentLatitude = currentLongitude = currentAccuracy = null;
             renderGpsState('loading');
@@ -514,6 +516,7 @@
                     currentLongitude = coords.longitude;
                     currentAccuracy = coords.accuracy;
                     locatedAt = coords.time;
+                    gpsMs = performance.now() - gpsStart;
                 }
                 renderGpsState(coords ? 'success' : 'error', message);
             };
@@ -966,6 +969,8 @@
             if (Number.isFinite(currentAccuracy)) formData.append('location_accuracy', String(currentAccuracy));
             formData.append('ts', payloadTs);
             formData.append('sig', payloadSig);
+            if (gpsMs != null) formData.append('gps_ms', String(Math.round(gpsMs)));
+            formData.append('open_to_submit_ms', String(Math.round(performance.now())));
 
             const xhr = new XMLHttpRequest();
             xhr.open('POST', '/api/timekeep/checkin/save', true);

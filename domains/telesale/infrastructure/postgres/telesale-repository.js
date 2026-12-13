@@ -1397,26 +1397,15 @@ export function createTelesaleRepository({ pool }) {
         );
         const internalGroupId = groupRes.rows[0]?.id || null;
 
-        // Tránh ghi phạt trùng cho cùng 1 ngày (hoặc cùng 1 lý do/mốc báo cáo)
-        const existRes = await pool.query(
-            `SELECT id FROM tk_penalties
-             WHERE user_id = $1 AND date = $2 AND violation_type = 'LATE_REPORT'
-               AND ($3::text IS NULL OR reason = $3)
-             LIMIT 1`,
-            [employeeId, dateStr, reason || null]
-        );
-
-        if (existRes.rows.length > 0) {
-            return { ...existRes.rows[0], isNew: false };
-        }
-
+        // Hai mốc quét cùng ngày phải dùng chung quy tắc duy nhất của PostgreSQL.
         const insertRes = await pool.query(
             `INSERT INTO tk_penalties (group_id, user_id, date, violation_type, amount, reason, is_paid)
              VALUES ($1, $2, $3, 'LATE_REPORT', $4, $5, FALSE)
+             ON CONFLICT (group_id, user_id, date, violation_type) DO NOTHING
              RETURNING *;`,
             [internalGroupId, employeeId, dateStr, amount, reason || 'Chậm nộp báo cáo Telesale sau 19:00']
         );
-        return { ...insertRes.rows[0], isNew: true };
+        return insertRes.rows.length ? { ...insertRes.rows[0], isNew: true } : { isNew: false };
     }
 
     /**

@@ -110,7 +110,8 @@ export function isCheckoutTrigger(text) {
     const lower = text.toLowerCase();
     return lower.includes('#checkout') ||
         lower.includes('/checkout') ||
-        /(?:^|\s)(?:check\s*out|checkout)(?=$|[\s.,!?;:])/i.test(lower);
+        /(?:^|\s)check[ -]*out(?=$|[\s.,!;:])/i.test(lower) &&
+        !/(?:\?|bao nhiêu|mấy giây|tại sao|vì sao|sao lại|thế nào|ở đâu|được chưa|được không)/iu.test(lower);
 }
 
 /**

@@ -247,17 +247,19 @@ export function createSaveCheckin({
             });
         }
         if (typeof syncSheets === 'function') syncSheets().catch(e => console.error('Sheet sync error in checkin:', e));
-        let monthlyStats = null;
-        if (typeof checkinRepository.getMonthlyAttendancePenaltyStats === 'function') {
-            try { monthlyStats = await checkinRepository.getMonthlyAttendancePenaltyStats({ userId: user.id, groupId, date: currentDate }); } catch (err) { console.error('[Monthly Stats Error]:', err?.message || err); }
-        }
         const responseMessage = (isMarketing && evalRes)
             ? (evalRes.isLate ? `Ghi nhận Check-in: Đi muộn (${evalRes.reason})` : 'Điểm danh (Check-in) đúng giờ thành công!')
             : 'Điểm danh (Check-in) thành công!';
         const monthStr = moment(currentDate).format('MM/YYYY');
         return {
             ok: true, isCheckout: false, message: responseMessage, googleMapsUrl: gps.googleMapsUrl,
-            runBackgroundTask: () => convertAndSendMedia({ ...media, telegramGroupId, user: { ...user, role: roleDisplay }, isCheckout: false, isMarketing, evaluation: evalRes, monthlyStats, monthStr, location: gps })
+            runBackgroundTask: async () => {
+                let monthlyStats = null;
+                try {
+                    monthlyStats = await checkinRepository.getMonthlyAttendancePenaltyStats?.({ userId: user.id, groupId, date: currentDate });
+                } catch (err) { console.error('[Monthly Stats Error]:', err?.message || err); }
+                return convertAndSendMedia({ ...media, telegramGroupId, user: { ...user, role: roleDisplay }, isCheckout: false, isMarketing, evaluation: evalRes, monthlyStats, monthStr, location: gps });
+            }
         };
     }
 

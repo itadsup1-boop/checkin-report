@@ -4,14 +4,15 @@
  */
 import { isMarketingCheckoutEligible, formatMarketingCheckoutReply } from '../../domain/marketing-attendance-rules.js';
 
-export function resolveCheckoutMedia({ msg, currentMedia, telegramId, recentUserMedia, mediaCacheTtlMs, getVideo }) {
+export function resolveCheckoutMedia({ msg, currentMedia, telegramId, telegramGroupId, recentUserMedia, mediaCacheTtlMs, getVideo }) {
     if (currentMedia) return currentMedia;
     if (msg.reply_to_message) {
         const rep = msg.reply_to_message;
+        if (rep.from?.is_bot || String(rep.from?.id) !== String(telegramId)) return null;
         const repMedia = getVideo(rep) || (rep?.photo ? rep.photo.slice(-1)[0] : null);
         if (repMedia) return repMedia;
     }
-    const cached = recentUserMedia.get(telegramId);
+    const cached = recentUserMedia.get(`${telegramGroupId}:${telegramId}`);
     if (cached && (Date.now() - cached.timestamp <= mediaCacheTtlMs)) {
         return cached.mediaObj || { file_id: cached.fileId };
     }
@@ -45,7 +46,7 @@ export async function tryHandleMarketingCheckout({
     const checkoutMinDisplay = checkoutMin.slice(0, 5);
 
     const checkoutMedia = resolveCheckoutMedia({
-        msg, currentMedia, telegramId, recentUserMedia, mediaCacheTtlMs, getVideo
+        msg, currentMedia, telegramId, telegramGroupId, recentUserMedia, mediaCacheTtlMs, getVideo
     });
 
     const isEveningVideo = Boolean(videoObj && isMarketingCheckoutEligible(currentTimeStr, checkoutMin));
@@ -76,8 +77,8 @@ export async function tryHandleMarketingCheckout({
 
     if (!location?.valid) {
         await ctx.reply(
-            `<b>${msg.from.first_name || 'Bạn'}</b> ơi, Check-out bắt buộc phải gắn <b>vị trí Google Maps</b>!\n` +
-            `• Gõ <code>/start</code> rồi bấm nút <b>Check-out</b> (tự động lấy GPS), hoặc gửi <b>Vị trí (Location)</b> trước khi gửi ảnh/video.`,
+            `Chưa nhận được vị trí cho lượt này. Mở /menu → <b>Check-out</b> và cho phép định vị. Ứng dụng tự gắn Google Maps, không cần gửi link.\n` +
+            `Nếu chấm công trực tiếp trong chat, gửi <b>Vị trí</b> trước ảnh hoặc video.`,
             { parse_mode: 'HTML', reply_to_message_id: msg.message_id }
         );
         return { handled: true, user, userSchedule };
@@ -106,9 +107,10 @@ export async function tryHandleMarketingCheckout({
         syncSheets().catch(e => console.error('[Sheet sync error in checkout]:', e));
     }
 
-    recentUserVideos.delete(telegramId);
-    recentUserTexts.delete(telegramId);
-    recentUserMedia.delete(telegramId);
+    const key = `${telegramGroupId}:${telegramId}`;
+    recentUserVideos.delete(key);
+    recentUserTexts.delete(key);
+    recentUserMedia.delete(key);
 
     await ctx.reply(
         formatMarketingCheckoutReply({ fullName: user.full_name, role: user.role, timeStr: timestampStr, location }),

@@ -104,7 +104,7 @@ export function createRetailSheetSync({ getDocForGroup }) {
             // 1. Đồng bộ vào Sheet Tổng (TỔNG HỢP)
             let masterSheet = doc.sheetsByTitle[MASTER_SHEET_TITLE] || doc.sheetsByTitle[LEGACY_SHEET_TITLE];
             if (!masterSheet) {
-                masterSheet = await doc.addSheet({ headerValues: HEADERS, title: MASTER_SHEET_TITLE });
+                throw Error('Thiếu tab tổng hợp điểm bán');
             } else {
                 if (masterSheet.title === LEGACY_SHEET_TITLE) {
                     try {
@@ -119,7 +119,7 @@ export function createRetailSheetSync({ getDocForGroup }) {
             const empTabName = sanitizeSheetTitle(data.employeeName);
             let empSheet = doc.sheetsByTitle[empTabName];
             if (!empSheet) {
-                empSheet = await doc.addSheet({ headerValues: HEADERS, title: empTabName });
+                throw Error('Đã ghi bảng tổng, thiếu tab điểm bán cá nhân');
             } else {
                 await ensureGpsHeader(empSheet);
             }
@@ -154,10 +154,10 @@ export function createRetailSheetSync({ getDocForGroup }) {
             await doc.loadInfo();
 
             // 1. Cập nhật bảng tổng hợp chốt sổ TỔNG KẾT KPI NGÀY
-            let closingSheet = doc.sheetsByTitle[CLOSING_SHEET_TITLE];
-            if (!closingSheet) {
-                closingSheet = await doc.addSheet({ headerValues: CLOSING_HEADERS, title: CLOSING_SHEET_TITLE });
-            }
+            const closingSheet = doc.sheetsByTitle[CLOSING_SHEET_TITLE];
+            if (!closingSheet) throw Error('Thiếu tab chốt KPI ngày');
+            const closingRows = await closingSheet.getRows();
+            const missingTabs = [];
 
             for (const item of closingList) {
                 if (isExcludedSheetEmployee(item?.employeeName)) continue;
@@ -187,15 +187,13 @@ export function createRetailSheetSync({ getDocForGroup }) {
                     Object.entries(closingRowData).forEach(([k, v]) => existingRow.set(k, v));
                     await existingRow.save();
                 } else {
-                    await closingSheet.addRow(closingRowData);
+                    closingRows.push(await closingSheet.addRow(closingRowData));
                 }
 
                 // 2. Ghi thêm dòng chốt sổ 20:00 vào Sheet riêng của nhân viên đó
                 const empTabName = sanitizeSheetTitle(item.employeeName);
-                let empSheet = doc.sheetsByTitle[empTabName];
-                if (!empSheet) {
-                    empSheet = await doc.addSheet({ headerValues: HEADERS, title: empTabName });
-                }
+                const empSheet = doc.sheetsByTitle[empTabName];
+                if (!empSheet) missingTabs.push(empTabName);
 
                 if (empSheet && empSheet.sheetId !== closingSheet.sheetId) {
                     const empRows = await empSheet.getRows();
@@ -224,9 +222,11 @@ export function createRetailSheetSync({ getDocForGroup }) {
                 }
             }
 
-            console.log(`[Retail Sheet] Đã chốt sổ và ghi nhận trạng thái GỬI ĐỦ / THIẾU cho ${closingList.length} nhân sự lên Google Sheet nhóm ${telegramGroupId}.`);
+            if (missingTabs.length) throw Error(`Thiếu ${missingTabs.length} tab cá nhân, đã ghi bảng tổng`);
+            return true;
         } catch (error) {
             console.error('[Retail Sheet Error] Lỗi khi ghi nhận chốt sổ lên Google Sheet:', error.message || error);
+            return false;
         }
     }
 

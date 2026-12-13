@@ -121,7 +121,7 @@ export function createScanTelesaleDeadline({
                         ? `penalty:${groupId}:${member.id}:${dateStr}:${slotId}`
                         : `penalty:${groupId}:${member.id}:${dateStr}`;
                     let canSendNotice = penalty && penalty.isNew !== false;
-                    if (typeof telesaleRepository.acquireNotificationLock === 'function') {
+                    if (canSendNotice && typeof telesaleRepository.acquireNotificationLock === 'function') {
                         const acquired = await telesaleRepository.acquireNotificationLock(dedupKey);
                         if (!acquired) {
                             canSendNotice = false;
