@@ -14,39 +14,42 @@ test('Mini App chỉ gửi một lần, không dùng tọa độ cũ hoặc ph�
     const dom = new JSDOM(html, {
         url: 'https://example.test/?action=checkout&chat_id=-1',
         runScripts: 'dangerously',
+        pretendToBeVisual: true,
         beforeParse(w) {
             w.Telegram = { WebApp: {
-                ready() {}, expand() {}, LocationManager: {
-                    isInited: true, isLocationAvailable: true, isAccessGranted: true,
+                ready() {}, expand() {}, initDataUnsafe: { user: { id: 1 } }, LocationManager: {
+                    isInited: true, isLocationAvailable: true, isAccessRequested: true, isAccessGranted: false,
                     getLocation: fn => locations.push(fn)
                 }
             } };
-            w.fetch = async () => ({ json: async () => ({ success: true, user: {} }) });
-            w.URL.createObjectURL = () => 'blob:test';
-            w.XMLHttpRequest = class {
-                upload = {};
-                open() {}
-                send(form) { requests.push(form); }
+            w.fetch = async (path, options) => {
+                requests.push(options.body);
+                return { ok: true, json: async () => ({ success: true, isCheckout: true }) };
             };
+            w.URL.createObjectURL = () => 'blob:test';
+            w.URL.revokeObjectURL = () => {};
         }
     });
     const w = dom.window;
     try {
         await new Promise(resolve => w.addEventListener('load', resolve));
+        assert.equal(locations.length, 0);
+        w.Telegram.WebApp.LocationManager.isAccessGranted = true;
+        w.document.dispatchEvent(new w.Event('visibilitychange'));
+        assert.equal(locations.length, 1);
         const file = new w.File(['test'], 'checkout.jpg', { type: 'image/jpeg' });
-        await w.onFileSelected({ target: { files: [file] } });
-        const btn = w.document.getElementById('btnUpload');
-        assert.equal(btn.disabled, true);
+        const native = w.document.getElementById('native');
+        Object.defineProperty(native, 'files', { value: [file] });
         locations[0]({ latitude: 21, longitude: 105 });
-        assert.equal(btn.disabled, false);
         const now = w.Date.now();
         w.Date.now = () => now + 31000;
-        btn.click();
+        native.dispatchEvent(new w.Event('change'));
+        await new Promise(resolve => setImmediate(resolve));
         assert.equal(requests.length, 0);
         locations[1]({ latitude: 22, longitude: 106 });
         locations[0]({ latitude: 23, longitude: 107 });
-        btn.click();
-        btn.click();
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(w.document.getElementById('done').hidden, false);
         assert.equal(requests.length, 1);
         assert.equal(requests[0].get('latitude'), '22');
         assert.equal(requests[0].get('mode'), 'checkout');
@@ -55,7 +58,7 @@ test('Mini App chỉ gửi một lần, không dùng tọa độ cũ hoặc ph�
     }
 });
 
-test('1. Mini App: Check-in bằng ẢNH (JPG/PNG) bị backend từ chối 400', async () => {
+test('1. Mini App: Check-in bằng ảnh được chấp nhận', async () => {
     let inserted = false;
     const saveCheckin = createSaveCheckin({
         checkinRepository: {
@@ -84,10 +87,9 @@ test('1. Mini App: Check-in bằng ẢNH (JPG/PNG) bị backend từ chối 400'
         file: { path: '/tmp/selfie.jpg', filename: 'selfie.jpg' }
     });
 
-    assert.equal(res.ok, false);
-    assert.equal(res.status, 400);
-    assert.match(res.message, /bắt buộc phải.*video/i);
-    assert.equal(inserted, false);
+    assert.equal(res.ok, true);
+    assert.equal(res.isCheckout, false);
+    assert.equal(inserted, true);
 });
 
 test('2. Mini App: Check-in bằng VIDEO (MP4) được chấp nhận thành công', async () => {

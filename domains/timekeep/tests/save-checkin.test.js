@@ -149,7 +149,7 @@ test('saveCheckin - Lần 2 nộp video trong ngày: Tự động ghi nhận Che
     assert.match(h.sentVideos[0].options.caption, /BÁO CÁO CHECK-OUT/);
 });
 
-test('saveCheckin - Nộp ảnh lần 1 (Check-in bằng ảnh): Bị từ chối vì check-in bắt buộc phải quay video', async () => {
+test('saveCheckin - Check-in bằng ảnh lưu tọa độ và gửi đúng loại ảnh', async () => {
     const h = createHarness({ existingCheckin: null });
 
     const req = {
@@ -159,10 +159,12 @@ test('saveCheckin - Nộp ảnh lần 1 (Check-in bằng ảnh): Bị từ chố
 
     const result = await h.saveCheckin(req);
 
-    assert.equal(result.ok, false);
-    assert.equal(result.status, 400);
-    assert.match(result.message, /bắt buộc phải.*video/i);
-    assert.equal(h.insertedCheckins.length, 0);
+    assert.equal(result.ok, true);
+    assert.equal(result.isCheckout, false);
+    assert.equal(h.insertedCheckins.length, 1);
+    assert.ok(h.insertedCheckins[0].googleMapsUrl);
+    await result.runBackgroundTask();
+    assert.equal(h.sentPhotos[0].tag, 'checkin_photo');
 });
 
 test('saveCheckin - Nộp ảnh lần 2 (Check-out bằng ảnh): Ghi nhận Check-out thành công và gửi ảnh vào nhóm', async () => {

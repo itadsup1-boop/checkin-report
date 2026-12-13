@@ -193,14 +193,6 @@ export function createSaveCheckin({
             };
         }
 
-        // Lần đầu trong ngày => Ghi nhận CHECK-IN (Bắt buộc gửi video, không nhận ảnh)
-        if (media.isImage) {
-            return {
-                ok: false, status: 400,
-                message: 'Điểm danh Check-in bắt buộc phải gửi video, không nhận ảnh! Vui lòng quay video để thực hiện check-in.'
-            };
-        }
-
         let workCredit = 1.0;
         let penaltyAmount = 0;
         let evalRes = null;
