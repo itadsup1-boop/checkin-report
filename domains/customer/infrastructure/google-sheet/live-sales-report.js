@@ -1,5 +1,8 @@
-import { readApprovedSales } from '../postgres/live-sales-report.js';
-import { parsePaymentBreakdown, resolveTourType } from '../../domain/sales-rules.js';
+import { readApprovedSales, withReportLock } from '../postgres/live-sales-report.js';
+import { normalizeStaffName, staffPlan, parsePaymentBreakdown, resolveTourType } from '../../domain/sales-rules.js';
+export { staffPlan };
+import { BOT_DETAIL_SHEET_TITLE, STAFF_START_COL, colIndexToLetter as letter } from './sales-sheet-template.js';
+import { BOT_STAFF_SHEET_TITLE } from './sales-sheet-purpose-tabs.js';
 
 export const liveTitle = 'TỔNG HỢP DS (BOT)';
 
@@ -27,10 +30,15 @@ export function dailyRows(records, period) {
     return result;
 }
 
-export async function refreshLiveSales(pool, getDocById) {
+export async function refreshLiveSales(pool, getDocById, requestedId) {
     const period = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 7);
-    const { id, records } = await readApprovedSales(pool, period);
+    const { id } = await readApprovedSales(pool, period);
+    if (requestedId && id !== requestedId) return;
     if (!id) throw Error('Chưa liên kết bảng doanh thu Meditech');
+    return withReportLock(pool, id, period, records => updateReports(getDocById, id, records, period));
+}
+
+async function updateReports(getDocById, id, records, period) {
     const doc = await getDocById(id);
     await doc.loadInfo();
     const sheet = doc.sheetsByTitle[liveTitle];
@@ -82,10 +90,182 @@ export async function refreshLiveSales(pool, getDocById) {
         !matches(values?.[7]?.[5], totals.slice(5,10).reduce((a,b) => a+b,0))) {
         throw Error('Tổng tháng trên Sheet không khớp phiếu đã duyệt');
     }
+    const staff = await refreshStaff(doc, records, rows.length, month);
     console.log('[Sales summary] ' + JSON.stringify({
+        staff,
         period, verifiedAt: new Date().toISOString(), changed, approved: records.length,
         bill: totals[0], paid: totals[1], debt: totals[4],
         paymentDifference: totals[1] - values[7][5],
         balanceDifference: totals[0] - totals[1] - totals[4]
     }));
+}
+
+
+async function refreshStaff(doc, records, days, month) {
+    const detail = doc.sheetsByTitle[BOT_DETAIL_SHEET_TITLE];
+    const staff = doc.sheetsByTitle[BOT_STAFF_SHEET_TITLE];
+    if (detail?.sheetId !== 861594257 || staff?.sheetId !== 1389119186) throw Error('Sai tab nhân viên Meditech');
+    const start = STAFF_START_COL;
+    const end = days + 5;
+    const last = Math.max(5, ...records.map(r => Number(r.sales_sheet_row_number)));
+    if (!Number.isInteger(last) || last > detail.rowCount) throw Error('Sai phạm vi chi tiết');
+    await detail.loadCells('A1:' + letter(detail.columnCount - 1) + last);
+    await staff.loadCells('A1:' + letter(staff.columnCount - 1) + end);
+    const cell = (row, col) => staff.getCell(row - 1, col);
+    const date = day => String(day).padStart(2, '0') + '/' + month;
+    if (cell(4, 0).value !== 'TỔNG THÁNG' || cell(3, 1).value !== 'TỔNG NGÀY' ||
+        !String(cell(1, 0).value).includes(month) ||
+        Array.from({ length: days }, (_, i) => cell(i + 6, 0).formattedValue !== date(i + 1)).some(Boolean)) {
+        throw Error('Kỳ hoặc bố cục nhân viên thay đổi');
+    }
+    const headers = [];
+    for (let c = start; c < detail.columnCount; c++) {
+        const value = detail.getCell(2, c).formattedValue?.trim();
+        if (value) headers[c - start] = value;
+    }
+    const plan = staffPlan(Array.from(headers), records, days);
+    const { names, byRow, byDay, allocated, difference, exceptions } = plan;
+    if (!names.length) throw Error('Thiếu tên nhân sự');
+    const same = (a, b) => !!a && String(a).trim() === String(b || '').trim();
+    for (const r of records) {
+        const row = Number(r.sales_sheet_row_number) - 1;
+        const a = detail.getCell(row, 0);
+        const markers = (a.note || '').split('\n').filter(x => x.startsWith('sales-record:'));
+        if (a.formattedValue !== date(r.day) || (markers.length
+            ? markers.length !== 1 || markers[0] !== 'sales-record:' + r.id
+            : !same(r.customer_name, detail.getCell(row, 2).formattedValue) || !same(r.phone, detail.getCell(row, 3).formattedValue))) {
+            throw Error('Không khớp định danh dòng chi tiết ' + (row + 1));
+        }
+    }
+    for (let c = 2; c < staff.columnCount; c++) {
+        const h = cell(3, c);
+        if (h.formattedValue && normalizeStaffName(h.formattedValue) !== normalizeStaffName(headers[c - 2])) throw Error('Cột nhân viên đã đổi');
+        if (!h.formula && !h.formattedValue) {
+            for (let row = 4; row <= end; row++) {
+                const existing = cell(row, c);
+                const col = letter(c);
+                if (row === 5 && existing.formula === '=IF(' + col + '3="";"";IFERROR(' + col + '4/$B$4;0))') continue;
+                if (row >= 6 && existing.formula?.startsWith('=IF(' + col + '$3="";"";SUMIFS(') &&
+                    existing.formula.includes(BOT_DETAIL_SHEET_TITLE)) continue;
+                if (existing.formula || existing.value != null) throw Error('Cột trống có dữ liệu khác');
+            }
+        }
+    }
+    for (const [tab, width, height] of [[detail, start + names.length, last], [staff, names.length + 2, end]]) {
+        if (width > tab.columnCount) {
+            await tab.resize({ rowCount: tab.rowCount, columnCount: width });
+            await tab.loadCells('A1:' + letter(width - 1) + height);
+        }
+    }
+    let dirty = false;
+    function formula(target, value) {
+        if (target.formula === value) return;
+        target.formula = value;
+        dirty = true;
+    }
+    function amount(target, value) {
+        if (target.formula) throw Error('Dòng chia doanh thu có công thức riêng');
+        if (target.value === value || (!value && target.value == null)) return;
+        target.value = value || null;
+        dirty = true;
+    }
+    const totals = names.map(() => 0);
+    const daily = byDay.map(day => names.map((_, i) => day.reduce((v, rn) => v + (byRow.get(rn).get(i) || 0), 0)));
+    names.forEach((name, i) => {
+        const c = start + i;
+        if (i >= headers.length) {
+            detail.getCell(2, c).value = name;
+            dirty = true;
+        }
+        for (const [rn, split] of byRow) amount(detail.getCell(rn - 1, c), split.get(i) || 0);
+        formula(detail.getCell(3, c), "='" + BOT_STAFF_SHEET_TITLE + "'!" + letter(i + 2) + '4');
+    });
+    const detailChanged = dirty;
+    if (dirty) await detail.saveUpdatedCells();
+    dirty = false;
+    const ref = "'" + BOT_DETAIL_SHEET_TITLE + "'!";
+    const right = letter(names.length + 1);
+    formula(cell(4, 1), '=SUM(B6:B' + end + ')');
+    names.forEach((_, i) => {
+        const c = i + 2, col = letter(c), source = ref + letter(start + i);
+        formula(cell(3, c), '=' + source + '3');
+        formula(cell(4, c), '=SUM(' + col + '6:' + col + end + ')');
+        formula(cell(5, c), '=IFERROR(' + col + '4/$B$4;0)');
+        byDay.forEach((day, j) => {
+            totals[i] += daily[j][i];
+            formula(cell(j + 6, c), day.length ? '=SUM(' + day.map(rn => source + rn).join(';') + ')' : '=0');
+        });
+    });
+    byDay.forEach((_, j) => formula(cell(j + 6, 1), '=SUM(C' + (j + 6) + ':' + right + (j + 6) + ')'));
+    if (dirty) await staff.saveUpdatedCells();
+    const data = await staff.getCellsInRange('A3:' + right + end, { valueRenderOption: 'UNFORMATTED_VALUE' });
+    const check = (line, expected) => expected.every((v, i) => line?.[i + 2] === v) &&
+        line?.[1] === expected.reduce((a, b) => a + b, 0);
+    if (data?.[1]?.[1] !== allocated || !check(data[1], totals) ||
+        names.some((v, i) => data[0][i + 2] !== v) || daily.some((values, j) => !check(data[j + 3], values))) {
+        throw Error('Kết quả theo ngày hoặc nhân sự không khớp phân bổ');
+    }
+    const serviceReport = await refreshServiceMatrix(staff, plan);
+    return { changed: detailChanged || dirty || serviceReport.changed, columns: names.length, allocated, difference, exceptions, serviceReport };
+}
+
+async function refreshServiceMatrix(sheet, { names, services, allocated }) {
+    const title = 'DỊCH VỤ THEO NHÂN VIÊN';
+    const right = letter(names.length + 1);
+    const rows = [...services.values()].sort((a, b) => a.label.localeCompare(b.label, 'vi'));
+    const end = 40 + rows.length;
+    if (end > sheet.rowCount) await sheet.resize({ rowCount: end, columnCount: sheet.columnCount });
+    await sheet.loadCells('A39:' + right + sheet.rowCount);
+    const cell = (r, c) => sheet.getCell(r - 1, c);
+    const prior = cell(39, 0).value === title && cell(39, 0).note?.match(/^staff-services:(\d+)$/);
+    const oldEnd = prior ? Number(prior[1]) : 38;
+    for (let r = oldEnd + 1; r <= end; r++) {
+        for (let c = 0; c < names.length + 2; c++) {
+            if (cell(r, c).value != null || cell(r, c).formula) throw Error('Có dữ liệu khác dưới bảng nhân viên');
+        }
+    }
+    let changed = false;
+    function put(r, c, v, isFormula = false) {
+        const target = cell(r, c);
+        if (isFormula ? target.formula === v : !target.formula && (target.value ?? null) === v) return;
+        if (isFormula) target.formula = v;
+        else target.value = v;
+        if (r <= 40) {
+            target.textFormat = { bold: true };
+            target.backgroundColor = { red: 0.80, green: 0.94, blue: 0.97 };
+        }
+        if (r > 39 && c > 0) target.numberFormat = { type: 'NUMBER', pattern: '#,##0' };
+        changed = true;
+    }
+    put(39, 0, title);
+    if (oldEnd !== end) {
+        cell(39, 0).note = 'staff-services:' + end;
+        changed = true;
+    }
+    put(39, 1, 'TỔNG');
+    put(40, 0, 'TỔNG PHÂN BỔ');
+    names.forEach((_, i) => put(39, i + 2, '=' + letter(i + 2) + '3', true));
+    for (let c = 1; c < names.length + 2; c++) {
+        put(40, c, rows.length ? '=SUM(' + letter(c) + '41:' + letter(c) + end + ')' : '=0', true);
+    }
+    rows.forEach(({ label, sums }, j) => {
+        const r = j + 41;
+        put(r, 0, label);
+        put(r, 1, '=SUM(C' + r + ':' + right + r + ')', true);
+        names.forEach((_, i) => put(r, i + 2, sums.get(i) || null));
+    });
+    for (let r = end + 1; r <= oldEnd; r++) {
+        for (let c = 0; c < names.length + 2; c++) put(r, c, null);
+    }
+    if (changed) await sheet.saveUpdatedCells();
+    const data = await sheet.getCellsInRange('A39:' + right + end, { valueRenderOption: 'UNFORMATTED_VALUE' });
+    if (data[1]?.[1] !== allocated || names.some((n, i) => data[0]?.[i + 2] !== n ||
+        data[1]?.[i + 2] !== rows.reduce((t, row) => t + (row.sums.get(i) || 0), 0)) ||
+        rows.some(({ label, sums }, j) => data[j + 2]?.[0] !== label ||
+            data[j + 2]?.[1] !== [...sums.values()].reduce((a,b) => a+b, 0) ||
+            names.some((_, i) => Number(data[j + 2]?.[i + 2] ?? 0) !== (sums.get(i) || 0)))) {
+        throw Error('Bảng dịch vụ không khớp phân bổ');
+    }
+    const unresolved = services.get('chưa tách dịch vụ');
+    return { changed, count: rows.length, unresolved: unresolved ? [...unresolved.sums.values()].reduce((a,b) => a+b, 0) : 0 };
 }

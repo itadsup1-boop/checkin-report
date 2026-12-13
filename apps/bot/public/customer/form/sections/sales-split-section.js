@@ -37,8 +37,8 @@ function buildConfiguredControl(def, fallbackPlaceholder, extraOptions = []) {
     return textInput({ placeholder: def?.label || fallbackPlaceholder });
 }
 
-export function createSalesSplitSection({ members = [], fieldOptions = {}, fieldDefs = {} } = {}) {
-    const memberNames = members.map(m => m.name).filter(Boolean);
+export function createSalesSplitSection({ members = [], fieldOptions = {}, fieldDefs = {}, serviceInput, paidInput } = {}) {
+    const memberNames = [...new Set([...members.map(m => m.name), ...(fieldOptions.consultant || [])].filter(Boolean))];
     const doctorMembers = members.filter(m => /bác sĩ|bs/i.test(m.position || '')).map(m => m.name);
     const doctorFallback = doctorMembers.length > 0 ? doctorMembers : memberNames;
 
@@ -60,18 +60,33 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
     const splitListNode = h('div', { class: 'split-list' });
     const splitSummary = h('div', { class: 'field-hint' }, 'Bỏ trống = 100% cho Người báo cáo.');
     const splitEntries = [];
+    const singleService = () => {
+        const v = String(serviceInput?.value || '').trim();
+        return /[+,;|\/\n&]/.test(v) ? '' : v;
+    };
+    const readRows = () => normalizeRevenueSplits(splitEntries.map(e => ({
+        name: e.nameInput.value, amountText: e.amountInput.value, service: e.service.value
+    })));
 
     const updateSplitSummary = () => {
-        const normalized = normalizeRevenueSplits(
-            splitEntries.map(e => ({ name: e.nameInput.value, amountText: e.amountInput.value }))
-        );
+        const normalized = readRows();
         const total = normalized.reduce((acc, item) => acc + item.amount, 0);
-        splitSummary.textContent = normalized.length > 0
-            ? `Chia ${normalized.length} người · Tổng: ${formatMoney(total)}đ`
-            : 'Bỏ trống = 100% cho Người báo cáo.';
+        const sums = new Map();
+        for (const item of normalized) sums.set(item.name, (sums.get(item.name) || 0) + item.amount);
+        const diff = parseMoney(paidInput?.value || '') - total;
+        splitSummary.style.whiteSpace = 'pre-line';
+        splitSummary.textContent = !splitEntries.length ? 'Không chia thì tính thực thu cho người báo cáo / TV.' :
+            [...sums].map(([name, amount]) => name + ' · ' + formatMoney(amount) + 'đ')
+                .concat('Tổng chia ' + formatMoney(total) + 'đ', diff ? '⚠ ' + (diff > 0 ? 'Thiếu ' : 'Vượt ') +
+                    formatMoney(Math.abs(diff)) + 'đ so với thực thu' : '✓ Khớp thực thu').join('\n');
     };
+    paidInput?.addEventListener('input', updateSplitSummary);
+    serviceInput?.addEventListener('change', () => {
+        for (const e of splitEntries) if (e.follow) e.service.value = singleService();
+        updateSplitSummary();
+    });
 
-    const addSplitRow = (initialName = '', initialAmount = '') => {
+    const addSplitRow = (initialName = '', initialAmount = '', initialService = '', legacy = false) => {
         const nameInput = memberNames.length > 0
             ? h('select', { class: 'form-control' },
                 h('option', { value: '' }, '-- Chọn nhân sự --'),
@@ -82,7 +97,11 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
         if (initialName) nameInput.value = initialName;
         if (initialAmount) amountInput.value = initialAmount;
 
-        const entry = { nameInput, amountInput, rowNode: null };
+        const service = comboSelect({ options: fieldOptions.service || [], placeholder: 'Dịch vụ' });
+        service.value = initialService || singleService();
+        const entry = { nameInput, amountInput, service, follow: !initialService, legacy, rowNode: null };
+        service.addEventListener('input', () => { entry.follow = false; entry.legacy = false; updateSplitSummary(); });
+        service.addEventListener('change', () => { entry.follow = false; entry.legacy = false; updateSplitSummary(); });
         const removeBtn = h('button', {
             type: 'button',
             class: 'split-remove-btn',
@@ -98,7 +117,9 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
         nameInput.addEventListener('input', updateSplitSummary);
         amountInput.addEventListener('input', updateSplitSummary);
 
-        entry.rowNode = h('div', { class: 'split-row' }, nameInput, amountInput, removeBtn);
+        entry.rowNode = h('div', { style: { padding: '10px', border: '1px solid #8094ac66', borderRadius: '12px', marginBottom: '8px' } },
+            h('div', { class: 'split-row' }, nameInput, amountInput, removeBtn),
+            field({ label: legacy && !service.value ? 'Dịch vụ · Phiếu cũ chưa tách' : 'Dịch vụ hưởng doanh số', input: service }));
         splitEntries.push(entry);
         splitListNode.appendChild(entry.rowNode);
         updateSplitSummary();
@@ -108,7 +129,16 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
         type: 'button',
         class: 'split-add-btn',
         onClick: () => addSplitRow()
-    }, '+ Chia doanh thu nhiều người');
+    }, '+ Chia DS cá nhân');
+    const addServiceBtn = h('button', { type: 'button', class: 'split-add-btn', onClick: () => {
+        const previous = splitEntries.at(-1);
+        addSplitRow(previous?.nameInput.value || '');
+        if (previous) {
+            const added = splitEntries.at(-1);
+            added.follow = false;
+            added.service.value = '';
+        }
+    } }, '+ Tách theo dịch vụ');
 
     const node = card(
         sectionTitle('3. Chi tiết & Thanh toán'),
@@ -129,8 +159,10 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
             field({ label: 'CK CN', input: payInputs.transfer_personal })
         ),
         splitListNode,
-        row(addSplitBtn, field({ label: 'Ghi chú', input: salesNote })),
-        splitSummary
+        row(addSplitBtn, addServiceBtn),
+        h('div', { class: 'field-hint' }, 'Mỗi dòng là phần của một người cho một dịch vụ. Thêm dòng nếu cùng người hưởng nhiều dịch vụ.'),
+        splitSummary,
+        field({ label: 'Ghi chú', input: salesNote })
     );
 
     const setControlVal = (el, val) => {
@@ -179,7 +211,7 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
                     if (name && memberNames.length > 0 && !memberNames.includes(name)) {
                         memberNames.push(name);
                     }
-                    addSplitRow(name, amt > 0 ? formatMoney(amt) : '');
+                    addSplitRow(name, amt > 0 ? formatMoney(amt) : '', s.service || '', !s.service);
                 }
             }
         }
@@ -190,6 +222,8 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
         node,
         inputs: { tourType, funnel, doctorName, commitment, taxiFee, debtDueDate, salesNote, payInputs },
         setValues,
+        validate: () => splitEntries.every(e => e.nameInput.value.trim() && parseMoney(e.amountInput.value) > 0 &&
+            (e.service.value.trim() || e.legacy)),
         syncTourFromCustomerType: customerType => {
             if (tourType.value !== 'FAIL') {
                 tourType.value = customerType === 'OLD' ? 'KC' : 'KM';
@@ -203,9 +237,7 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
                 transfer_personal: parseMoney(payInputs.transfer_personal.value),
                 taxi_fee: parseMoney(taxiFee.value)
             };
-            const revenueSplits = normalizeRevenueSplits(
-                splitEntries.map(e => ({ name: e.nameInput.value, amountText: e.amountInput.value }))
-            );
+            const revenueSplits = readRows();
             return {
                 tour_type: tourType.value,
                 funnel: funnel.value.trim(),

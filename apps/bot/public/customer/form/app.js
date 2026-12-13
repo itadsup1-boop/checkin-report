@@ -128,7 +128,8 @@ async function start(mode) {
 
     const info = createInfoSection({ members, fieldOptions, fieldDefs });
     const money = createMoneySection({ members, fieldOptions, fieldDefs });
-    const salesSplit = createSalesSplitSection({ members, fieldOptions, fieldDefs });
+    const salesSplit = createSalesSplitSection({ members, fieldOptions, fieldDefs,
+        serviceInput: info.inputs.service, paidInput: money.inputs.paid });
     const media = createMediaSection({ required: requireCustomerMedia });
     const reception = createReceptionSection({ chatId, members, fieldOptions, fieldDefs });
 
@@ -815,6 +816,11 @@ async function start(mode) {
         for (const [k, item] of customInputs.entries()) {
             const val = item.input.value.trim();
             if (val) customFieldsPayload[item.label] = val;
+        }
+        if (!isProfileGroup && !salesSplit.validate()) {
+            alert.show('Mỗi dòng chia cần có nhân sự, dịch vụ và số tiền lớn hơn 0. Xóa dòng không dùng.');
+            salesSplit.node.scrollIntoView?.({ block: 'center' });
+            return;
         }
         const fields = isProfileGroup
             ? {

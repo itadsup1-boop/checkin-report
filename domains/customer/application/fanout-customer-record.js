@@ -111,7 +111,7 @@ export function buildWarehouseExportRequestHtml(record, { escapeHtml, warehouseI
 export function buildSalesBroadcastHtml(record, { escapeHtml }) {
     const splits = parseRevenueSplits(record.revenue_splits, record.consultant, record.paid_amount);
     const pb = parsePaymentBreakdown(record.payment_breakdown, record.paid_amount);
-    const splitTxt = splits.map(s => `${escapeHtml(s.name)}: ${fmtVnd(s.amount)}`).join(' | ') || escapeHtml(record.consultant || '—');
+    const splitTxt = splits.map(s => `${escapeHtml(s.name)}${s.service ? ' · ' + escapeHtml(s.service) : ''}: ${fmtVnd(s.amount)}`).join(' | ') || escapeHtml(record.consultant || '—');
     const payParts = [];
     if (pb.cash > 0) payParts.push(`TM: ${fmtVnd(pb.cash)}`);
     if (pb.card > 0) payParts.push(`Quẹt: ${fmtVnd(pb.card)}`);

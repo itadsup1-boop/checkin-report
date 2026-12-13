@@ -77,7 +77,8 @@ export function parseRevenueSplits(raw, fallbackConsultant = '', fallbackAmount 
     if (!Array.isArray(list)) list = [];
 
     const merged = new Map();
-    const addSplitEntry = (rawName, rawAmount) => {
+    const addSplitEntry = (rawName, rawAmount, rawService = '') => {
+        const service = String(rawService || '').trim().replace(/\s+/g, ' ');
         const total = toNonNegNumber(rawAmount);
         if (!String(rawName || '').trim() || total <= 0) return;
         const parts = String(rawName).split(/\s*[+/&,]\s*/).map(s => s.trim()).filter(Boolean);
@@ -86,16 +87,16 @@ export function parseRevenueSplits(raw, fallbackConsultant = '', fallbackAmount 
         const remainder = total - base * names.length;
         names.forEach((name, idx) => {
             const share = base + (idx === 0 ? remainder : 0);
-            const key = normalizeStaffName(name);
+            const key = JSON.stringify([normalizeStaffName(name), service.toLocaleLowerCase('vi')]);
             const existing = merged.get(key);
             if (existing) existing.amount += share;
-            else merged.set(key, { name, amount: share });
+            else merged.set(key, { name, amount: share, ...(service ? { service } : {}) });
         });
     };
 
     for (const item of list) {
         if (!item || typeof item !== 'object') continue;
-        addSplitEntry(item.name, item.amount);
+        addSplitEntry(item.name, item.amount, item.service);
     }
 
     if (merged.size === 0 && String(fallbackConsultant || '').trim() && toNonNegNumber(fallbackAmount) > 0) {
@@ -103,6 +104,52 @@ export function parseRevenueSplits(raw, fallbackConsultant = '', fallbackAmount 
     }
 
     return Array.from(merged.values());
+}
+
+// Preserve header order. A short name is an alias only if it matches one existing column.
+export function staffPlan(headers, records, days) {
+    const names = [...headers];
+    const keys = names.map(normalizeStaffName);
+    if (keys.includes('') || new Set(keys).size !== keys.length) throw Error('Cột nhân sự trống hoặc trùng');
+    const byDay = Array.from({ length: days }, () => []);
+    const byRow = new Map();
+    const services = new Map();
+    let allocated = 0, difference = 0, exceptions = 0;
+    for (const r of records) {
+        const rn = Number(r.sales_sheet_row_number);
+        if (!Number.isInteger(rn) || rn < 5 || byRow.has(rn) || !byDay[r.day - 1]) throw Error('Thiếu hoặc trùng dòng phiếu');
+        const amounts = new Map();
+        let total = 0;
+        for (const { name, amount, service } of parseRevenueSplits(r.revenue_splits, r.consultant, r.paid_amount)) {
+            const key = normalizeStaffName(name);
+            let i = keys.indexOf(key);
+            if (i < 0) {
+                const matches = keys.flatMap((v, j) => v.startsWith(key + ' ') || key.startsWith(v + ' ') ? [j] : []);
+                if (matches.length === 1) i = matches[0];
+                else {
+                    i = names.length;
+                    names.push(name);
+                    keys.push(key);
+                }
+            }
+            amounts.set(i, (amounts.get(i) || 0) + amount);
+            const legacy = String(r.service || '').trim();
+            const label = service || (legacy && !/[+,;|\/\n&]/.test(legacy) ? legacy : 'Chưa tách dịch vụ');
+            const code = label.toLocaleLowerCase('vi').replace(/\s+/g, ' ');
+            if (!services.has(code)) services.set(code, { label, sums: new Map() });
+            const sums = services.get(code).sums;
+            sums.set(i, (sums.get(i) || 0) + amount);
+            total += amount;
+        }
+        if (!Number.isFinite(total)) throw Error('Số tiền chia không hợp lệ');
+        const delta = total - Number(r.paid_amount);
+        if (delta) exceptions++;
+        difference += delta;
+        allocated += total;
+        byRow.set(rn, amounts);
+        byDay[r.day - 1].push(rn);
+    }
+    return { names, byRow, byDay, allocated, difference, exceptions, services };
 }
 
 /** Suy ra mã TOUR chuẩn (`KM` / `KC` / `FAIL`) khớp công thức SUMIFS/COUNTIFS của Sheet. */
@@ -172,7 +219,7 @@ export function formatSalesDetailsHtml(record, escapeHtml) {
     }
 
     if (splits.length > 0) {
-        const splitText = splits.map(s => `${escapeHtml(s.name)}: ${fmtVnd(s.amount)}`).join(' | ');
+        const splitText = splits.map(s => `${escapeHtml(s.name)}${s.service ? ' · ' + escapeHtml(s.service) : ''}: ${fmtVnd(s.amount)}`).join(' | ');
         lines.push(`<b>Chia DS:</b> ${splitText}`);
     }
 
@@ -198,7 +245,7 @@ export function buildApprovalCardHtml(record, { escapeHtml, status = APPROVAL_ST
     const debtDue = record.debt_due_date ?? record.debtDueDate ?? '';
     const debtLine = debt > 0 && debtDue ? `${fmtVnd(debt)} (Hạn TT: ${escapeHtml(debtDue)})` : fmtVnd(debt);
     const splitLine = splits.length > 0
-        ? splits.map(s => `${escapeHtml(s.name)}: ${fmtVnd(s.amount)}`).join(' | ')
+        ? splits.map(s => `${escapeHtml(s.name)}${s.service ? ' · ' + escapeHtml(s.service) : ''}: ${fmtVnd(s.amount)}`).join(' | ')
         : escapeHtml(record.consultant || '');
 
     const payParts = [];

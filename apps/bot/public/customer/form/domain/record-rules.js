@@ -107,7 +107,8 @@ export function normalizeRevenueSplits(rows) {
         const name = String(row?.name || '').trim();
         const amount = parseMoney(row?.amountText ?? row?.amount ?? '');
         if (name && amount > 0) {
-            out.push({ name, amount });
+            const service = String(row?.service || '').trim();
+            out.push({ name, amount, ...(service ? { service } : {}) });
         }
     }
     return out;

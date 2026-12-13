@@ -370,15 +370,11 @@
             if (!Array.isArray(cust.revenue_splits) || cust.revenue_splits.length === 0) return paid;
             const sn = normText(staffName);
             if (!sn || sn === '.') return paid;
-            const tokens = sn.split(' ').filter(t => t.length >= 2);
-            const matched = cust.revenue_splits.filter(sp => {
-                const spn = normText(sp?.name);
-                return spn && (spn.includes(sn) || sn.includes(spn) || tokens.some(t => spn.includes(t)));
-            });
+            const matched = cust.revenue_splits.filter(sp => normText(sp?.name) === sn);
             if (matched.length > 0) {
                 return matched.reduce((sum, sp) => sum + (Number(sp?.amount) || 0), 0);
             }
-            return paid;
+            return 0;
         }
 
         function getFilteredCustomers() {

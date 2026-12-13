@@ -38,7 +38,7 @@ function formatSplitsSummary(raw) {
     const arr = parseJsonSafe(raw, []);
     if (!Array.isArray(arr) || arr.length === 0) return '—';
     const items = arr
-        .map(s => ({ name: String(s?.name || '').trim(), amount: Number(s?.amount) || 0 }))
+        .map(s => ({ name: String(s?.name || '').trim() + (s?.service ? ' · ' + s.service : ''), amount: Number(s?.amount) || 0 }))
         .filter(s => s.name || s.amount > 0);
     if (items.length === 0) return '—';
     return items.map(s => `${s.name || 'NV'}: ${fmtVnd(s.amount)}`).join(' | ');

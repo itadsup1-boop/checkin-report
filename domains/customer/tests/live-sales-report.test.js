@@ -17,7 +17,33 @@ test('refresh every 20 minutes even with no missing sheet rows and skip overlapp
     assert.equal(calls, 2);
 });
 import assert from 'node:assert/strict';
-import { dailyRows } from '../infrastructure/google-sheet/live-sales-report.js';
+import { dailyRows, staffPlan } from '../infrastructure/google-sheet/live-sales-report.js';
+import { parseRevenueSplits } from '../domain/sales-rules.js';
+
+test('Giữ doanh số từng dịch vụ và cộng đủ phần của từng người, không cộng cho người nhập', () => {
+    const revenue_splits = parseRevenueSplits([
+        { name: 'A', service: 'DV1', amount: 30 },
+        { name: 'A', service: 'DV2', amount: 20 },
+        { name: 'B', service: 'DV1', amount: 40 },
+        { name: 'A', service: 'DV1', amount: 10 }
+    ]);
+    assert.equal(revenue_splits.length, 3);
+    const data = staffPlan(['C'], [{ revenue_splits, consultant: 'C', paid_amount: 100, day: 1, sales_sheet_row_number: 5 }], 31);
+    assert.deepEqual(data.names, ['C', 'A', 'B']);
+    assert.deepEqual([...data.byRow.get(5)], [[1,60],[2,40]]);
+    assert.deepEqual([...data.services.get('dv1').sums], [[1,40],[2,40]]);
+    assert.equal(data.services.get('dv2').sums.get(1), 20);
+    assert.equal(data.difference, 0);
+});
+
+test('Không tự chia phiếu cũ nhiều dịch vụ, không sửa số tiền khác thực thu', () => {
+    const input = { day: 2, sales_sheet_row_number: 18, paid_amount: 120, service: 'DV1 + DV2', revenue_splits: [{ name: 'A', amount: 100 }] };
+    const data = staffPlan([], [input], 31);
+    assert.equal(data.services.get('chưa tách dịch vụ').sums.get(0), 100);
+    assert.equal(data.difference, -20);
+    assert.equal(data.exceptions, 1);
+    assert.throws(() => staffPlan([], [input, input], 31), /trùng dòng/);
+});
 import { withSalesSyncLock } from '../infrastructure/postgres/sales-sync-lock.js';
 
 test('month rollover clears old days and includes leap day', () => {
