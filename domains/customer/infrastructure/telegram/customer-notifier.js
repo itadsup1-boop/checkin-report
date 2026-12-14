@@ -11,8 +11,8 @@ const HTML = { parse_mode: 'HTML', disable_web_page_preview: true };
 const DOWNLOAD_TIMEOUT_MS = 120000;
 
 export function createCustomerNotifier({ bot }) {
-    async function sendHtml(chatId, message) {
-        return bot.telegram.sendMessage(chatId, message, HTML);
+    async function sendHtml(chatId, message, replyMarkup) {
+        return bot.telegram.sendMessage(chatId, message, replyMarkup ? { ...HTML, reply_markup: replyMarkup } : HTML);
     }
 
     /**

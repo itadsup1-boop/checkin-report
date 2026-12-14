@@ -55,8 +55,31 @@ function buildCustomerEditDeepLink(chatId, botUsername) {
     return `https://t.me/${user}/${shortName}?startapp=customeredit_${String(chatId)}_${ts}_${sig}`;
 }
 
-export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepository, salesRepository, salesSheet = null, reminderRepository, reconcileSheet, escapeHtml }) {
+export function registerSalesGroupButtons({ bot, pool, staffRepository, formRepository, salesRepository, salesSheet = null, reminderRepository, reconcileSheet, escapeHtml, debtList }) {
     if (typeof bot?.action !== 'function') return;
+
+    async function showDebts(ctx, match) {
+        const answer = text => match ? ctx.answerCbQuery(text).catch(() => {}) : Promise.resolve();
+        if (!['group', 'supergroup'].includes(ctx.chat?.type) || !ctx.from?.id) return answer('Mở trong nhóm xét duyệt.');
+        try {
+            const role = await staffRepository?.getMemberRole?.(String(ctx.chat.id), String(ctx.from.id));
+            if (role === 'BLOCKED') return answer('Bạn không có quyền xem công nợ.');
+            const list = await debtList(ctx.chat.id, match?.[2], match?.[3], Number(match?.[4] || 0));
+            if (!list) return answer('Chỉ dùng trong nhóm xét duyệt đã liên kết.');
+            const opts = { parse_mode: 'HTML', disable_web_page_preview: true, reply_markup: list.reply_markup };
+            if (match?.[1]) await ctx.editMessageText(list.text, opts);
+            else await ctx.reply(list.text, opts);
+            return answer('Đã cập nhật công nợ');
+        } catch (error) {
+            if (String(error.description || error.message).includes('message is not modified')) return answer('Danh sách đã cập nhật.');
+            console.error('[Customer debt] Không đọc được danh sách', error.code || error.name);
+            return answer('Chưa tải được danh sách. Vui lòng thử lại.');
+        }
+    }
+    if (debtList) {
+        bot.action(/^cust_debt(_view)?:(now|0|\d{4}-\d{2}-\d{2}):(all|late|today|future|unknown|pending):(\d{1,6})$/, ctx => showDebts(ctx, ctx.match));
+        bot.command?.('congno', ctx => showDebts(ctx));
+    }
 
     // Admin / Quản trị viên duyệt hoặc từ chối yêu cầu Xóa phiếu xét duyệt
     bot.action(/^cust_del_(approve|reject):([0-9a-f-]{36})(?::(\d+))?$/i, async (ctx) => {

@@ -1,5 +1,40 @@
 import test from 'node:test';
 import { registerSalesRealtimeSyncCron } from '../interfaces/cron/register-sales-realtime-sync-cron.js';
+import moment from 'moment';
+import { createSummarizeDailyCustomers, debtDeadline } from '../application/summarize-daily-customers.js';
+
+test('Công nợ phân hạn theo ngày Việt Nam, tách phiếu chờ duyệt và giới hạn nhóm', async () => {
+    assert.equal(debtDeadline('23/12','2026-12-09'), '2026-12-23');
+    assert.equal(debtDeadline('1/1','2026-12-09'), '2027-01-01');
+    assert.equal(debtDeadline('31/02/2026','2026-01-01'), '');
+    assert.equal(debtDeadline('chưa rõ','2026-12-01'), '');
+    const group = { is_active: true, bot_role: 'customer', telegram_group_id: '-1',
+        sync_routing: { approval_group_id: '-1', reception_group_id: '-2' } };
+    const repository = {
+        findGroup: async id => ({ ...group, telegram_group_id: id }),
+        findOutstandingDebts: async (ids, from, through) => {
+            assert.deepEqual(ids, ['-1','-2']);
+            assert.equal(from, '2026-12-01');
+            assert.equal(through, '2026-12-14');
+            return ['13/12','14/12','15/12','', '13/12'].map((due,i) => ({
+                customer_name: 'A & B', phone_tail: '12345', debt_amount: 1000, record_date_str: '2026-12-01',
+                consultant: 'TV ' + i, debt_due_date: due, approval_status: i === 4 ? 'PENDING' : 'APPROVED'
+            }));
+        }
+    };
+    const { debtList } = createSummarizeDailyCustomers({ repository, moment: (...args) =>
+        args.length ? moment(...args) : moment.utc('2026-12-13T17:05:00Z') });
+    assert.equal(await debtList('-2'), null);
+    const report = await debtList('-1');
+    assert.match(report.text, /4 phiếu · <b>4\.000đ/);
+    assert.match(report.text, /A &amp; B/);
+    assert.doesNotMatch(report.text, /TV 4/);
+    for (const [i, state] of ['late','today','future','unknown','pending'].entries()) {
+        const { text } = await debtList('-1','now',state);
+        assert.match(text, new RegExp('TV ' + i));
+        assert.match(text, /1 phiếu/);
+    }
+});
 
 test('refresh every 20 minutes even with no missing sheet rows and skip overlapping runs', async () => {
     let tick;

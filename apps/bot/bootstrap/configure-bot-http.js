@@ -9,6 +9,7 @@ import { loggerMiddleware } from '../../../packages/shared/logger.js';
 import { maskCustomerPhone, isMaskedPhone } from '../../../packages/shared/mask-phone.js';
 import { getGroupRole } from '../role_guard.js';
 import { buildCustomerEditDiff, canStaffEditCustomerRecord, canAdminDeleteCustomerRecord } from '../../../domains/customer/domain/edit-diff-rules.js';
+import { computeNetRevenueAfterVat, parseRevenueSplits, validateRevenueSplitsMatchNetPaid } from '../../../domains/customer/domain/sales-rules.js';
 
 async function resolveCustomerEditorIdentity(pool, chatId, telegramId, fallbackName = '') {
     const uid = String(telegramId || '').trim();
@@ -435,6 +436,15 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
             const bill = Number(body.bill_amount) || 0;
             const paid = Number(body.paid_amount) || 0;
             const debt = Math.max(0, bill - paid);
+            const parsedPb = parseJson(body.payment_breakdown, cur.payment_breakdown || {});
+            const parsedSplits = parseJson(body.revenue_splits, cur.revenue_splits || []);
+            const netPaidEdit = computeNetRevenueAfterVat(paid, parsedPb);
+            const normalizedSplits = parseRevenueSplits(parsedSplits, String(body.consultant || cur.consultant || '').trim(), netPaidEdit);
+            const splitCheck = validateRevenueSplitsMatchNetPaid(normalizedSplits, netPaidEdit);
+            if (!splitCheck.ok) {
+                for (const f of uploadedEditFiles) { try { fs.unlinkSync(f.path); } catch (_) {} }
+                return res.status(400).json({ success: false, message: splitCheck.message });
+            }
             const cleanBodyPhone = isMaskedPhone(body.phone) ? '' : String(body.phone || '').trim();
             const payload = {
                 customer_type: body.customer_type || cur.customer_type,
@@ -453,8 +463,8 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                 paid_amount: paid,
                 debt_amount: debt,
                 debt_due_date: body.debt_due_date ?? cur.debt_due_date,
-                payment_breakdown: parseJson(body.payment_breakdown, cur.payment_breakdown || {}),
-                revenue_splits: parseJson(body.revenue_splits, cur.revenue_splits || []),
+                payment_breakdown: parsedPb,
+                revenue_splits: normalizedSplits,
                 sales_note: body.sales_note ?? cur.sales_note
             };
 
@@ -556,6 +566,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                     if (outcome?.syncResult?.synced) {
                         syncNote = `\nĐã tự động cập nhật tab ${outcome.syncResult.sheetTitle || 'DT chi tiết ngày'} (dòng ${outcome.syncResult.rowNumber}).`;
                     }
+                    botApp.locals?.refreshLiveSales?.().catch(() => {});
                 } else {
                     await pool.query(
                         `UPDATE public.customer_records

@@ -161,6 +161,21 @@ export function createCustomerRepository({ pool }) {
         return result.rows;
     }
 
+    async function findOutstandingDebts(ids, from, through) {
+        const result = await pool.query(`
+            SELECT r.id, r.customer_name, right(regexp_replace(coalesce(r.phone,''),'[^0-9]','','g'),5) AS phone_tail,
+                   r.consultant, r.debt_amount, r.debt_due_date, r.approval_status,
+                   to_char(r.record_date, 'YYYY-MM-DD') AS record_date_str
+            FROM public.customer_records r JOIN public.telegram_groups g ON g.id=r.group_id
+            WHERE g.telegram_group_id = ANY($1::text[])
+              AND ($2::date IS NULL OR r.record_date >= $2::date) AND r.record_date <= $3::date
+              AND (r.bill_amount > 0 OR r.paid_amount > 0) AND r.debt_amount > 0
+              AND upper(coalesce(r.workflow_stage,'')) NOT IN ('BONG','DELETED')
+              AND upper(coalesce(r.approval_status,'')) <> 'REJECTED'
+            ORDER BY r.record_date, r.id`, [ids, from, through]);
+        return result.rows;
+    }
+
     async function findRecordsInDateRange(telegramGroupIds, fromDate, toDate) {
         const result = await pool.query(
             `SELECT r.*, to_char(r.record_date, 'YYYY-MM-DD') AS record_date_str
@@ -294,6 +309,7 @@ export function createCustomerRepository({ pool }) {
         findActiveCustomerGroups,
         findRecordsOfDay,
         findRecordsInDateRange,
+        findOutstandingDebts,
         enqueueMedia,
         claimNextMediaJob,
         markMediaUploaded,

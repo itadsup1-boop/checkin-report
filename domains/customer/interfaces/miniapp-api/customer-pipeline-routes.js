@@ -15,7 +15,8 @@ import {
     computeNetRevenueAfterVat,
     parsePaymentBreakdown,
     parseRevenueSplits,
-    resolveTourType
+    resolveTourType,
+    validateRevenueSplitsMatchNetPaid
 } from '../../domain/sales-rules.js';
 import { fanOutCustomerRecord } from '../../application/fanout-customer-record.js';
 import { maskCustomerPhone, isMaskedPhone } from '../../../../packages/shared/mask-phone.js';
@@ -684,12 +685,43 @@ export function registerCustomerPipelineRoutes({
                 ? (parsedSplitsFirst[0]?.name || (!isLikelyNonStaffConsultant(cur.consultant) ? String(cur.consultant || '').trim() : ''))
                 : rawSubmittedConsultant;
             const revenueSplits = parseRevenueSplits(b.revenue_splits, safeSubmittedConsultant || cur.consultant, netPaidAfterVat);
+            const splitCheck = validateRevenueSplitsMatchNetPaid(revenueSplits, netPaidAfterVat);
+            if (!splitCheck.ok) {
+                for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
+                return res.status(400).json({ success: false, message: splitCheck.message });
+            }
 
             const cleanSubmitPhone = isMaskedPhone(b.phone) ? '' : String(b.phone || '').replace(/\D/g, '').trim();
             const existingDigits = String(cur.phone || '').replace(/\D/g, '');
             const keepFullExistingPhone = !cleanSubmitPhone
                 || (existingDigits.length >= 9 && cleanSubmitPhone.length < 9 && existingDigits.endsWith(cleanSubmitPhone));
             const phoneForUpdate = keepFullExistingPhone ? '' : cleanSubmitPhone;
+
+            // Khóa cứng chống tạo trùng phiếu xét duyệt cùng khách (5 số cuối SĐT) + cùng số tiền trong cùng ngày
+            if (paid > 0) {
+                const effectivePhoneDigits = (phoneForUpdate || existingDigits).replace(/\D/g, '');
+                const phoneTail5 = effectivePhoneDigits.length >= 5 ? effectivePhoneDigits.slice(-5) : '';
+                if (phoneTail5) {
+                    const dupRes = await pool.query(
+                        `SELECT id, customer_name, paid_amount FROM public.customer_records
+                         WHERE id <> $1
+                           AND record_date = $2::date
+                           AND workflow_stage IS DISTINCT FROM 'DELETED'
+                           AND approval_status = 'APPROVED'
+                           AND COALESCE(paid_amount, 0) = $3
+                           AND right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 5) = $4
+                         LIMIT 1`,
+                        [recordId, cur.record_date, paid, phoneTail5]
+                    ).catch(() => ({ rows: [] }));
+                    if (dupRes.rows[0]) {
+                        for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
+                        return res.status(409).json({
+                            success: false,
+                            message: `Khách ${dupRes.rows[0].customer_name} đã có phiếu xét duyệt cùng số tiền (${paid.toLocaleString('vi-VN')}đ) hôm nay! Hãy bấm Sửa xét duyệt thay vì tạo mới để tránh cộng trùng doanh số.`
+                        });
+                    }
+                }
+            }
 
             const approvalTg = String(cur.sync_routing?.approval_group_id || cur.telegram_group_id || '').trim();
             let approvalGroupMeta = cur;

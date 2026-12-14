@@ -33,6 +33,7 @@ import { registerHandoverReview } from './interfaces/telegram/handover-review.js
 import { registerCustomerSalesAdminRoutes } from './interfaces/admin-api/customer-sales-admin-routes.js';
 import { registerGroupReminderAdminRoutes } from './interfaces/admin-api/group-reminder-admin-routes.js';
 import { registerCrossAuditRoutes } from './interfaces/admin-api/cross-audit-routes.js';
+import { runMonthlySalesIntegrityAudit, formatSalesAuditAlertHtml } from './application/audit-sales-integrity.js';
 import { registerCustomerMediaReply } from './interfaces/telegram/register-media-reply.js';
 import { registerCustomerSalesApproval } from './interfaces/telegram/register-sales-approval.js';
 import { registerSalesGroupButtons } from './interfaces/telegram/register-sales-group-buttons.js';
@@ -84,7 +85,7 @@ export function registerCustomerModule({
     });
     const acceptTelegramMedia = createAcceptTelegramMedia({ repository });
     const collector = createTelegramMediaCollector({ repository, drive, notifier, initializationJobs });
-    const { summarizeDailyCustomers, sendEndOfDayReminder } = createSummarizeDailyCustomers({
+    const { summarizeDailyCustomers, sendEndOfDayReminder, debtList } = createSummarizeDailyCustomers({
         repository, notifier, moment, escapeHtml
     });
     const reviewCustomerSales = createReviewCustomerSales({ salesRepository, salesSheet });
@@ -107,7 +108,7 @@ export function registerCustomerModule({
     registerCustomerPipelineRoutes({ botApp, pool, bot, notifier, drive, salesRepository, salesSheet, tourRepository, tourSheetSync, uploadCustomerMedia, escapeHtml, authenticateTelegramMiniApp });
     registerCustomerMediaReply({ bot, getGroupRole, acceptTelegramMedia });
     registerCustomerSalesApproval({ bot, reviewCustomerSales, staffRepository, escapeHtml });
-    registerSalesGroupButtons({ bot, pool, staffRepository, formRepository, salesRepository, salesSheet, reminderRepository, reconcileSheet, escapeHtml });
+    registerSalesGroupButtons({ bot, pool, staffRepository, formRepository, salesRepository, salesSheet, reminderRepository, reconcileSheet, escapeHtml, debtList });
     registerRecoveryCommand({
         bot, pool, salesRepository, salesSheet, reconcileSheet, reminderRepository,
         staffRepository, processCustomerMediaQueue: collector.processQueue, escapeHtml
@@ -115,6 +116,23 @@ export function registerCustomerModule({
     registerCustomerDailySummary({ cron, summarizeDailyCustomers, sendEndOfDayReminder });
     registerGroupRemindersCron({ cron, pool, reminderRepository, staffRepository, notifier, reconcileSheet });
     registerSalesRealtimeSyncCron({ cron, salesRepository, salesSheet, refresh: () => refreshLiveSales(pool, getDocById) });
+
+    // Tự động kiểm toán 5 lớp rủi ro doanh số mỗi ngày lúc 21:30 (giờ VN) — chỉ cảnh báo Admin khi có bất thường
+    if (cron?.schedule && bot?.telegram?.sendMessage) {
+        cron.schedule('30 21 * * *', async () => {
+            try {
+                const report = await runMonthlySalesIntegrityAudit({ pool });
+                if (report.totalIssues <= 0) return;
+                const html = formatSalesAuditAlertHtml(report.period, report, escapeHtml);
+                const adminIds = String(process.env.ADMIN_IDS || '').split(',').map(s => s.trim()).filter(Boolean);
+                for (const aid of adminIds) {
+                    await bot.telegram.sendMessage(aid, html, { parse_mode: 'HTML' }).catch(() => {});
+                }
+            } catch (err) {
+                console.error('[SalesIntegrityAudit Cron] Error:', err?.message || err);
+            }
+        }, { timezone: 'Asia/Ho_Chi_Minh' });
+    }
 
     const stopCustomerMediaWorker = collector.start();
 
@@ -144,4 +162,12 @@ export function registerCustomerSalesAdminModule({ app, pool, getDocById }) {
     });
     registerGroupReminderAdminRoutes({ app, pool, reminderRepository, staffRepository, reconcileSheet });
     registerCrossAuditRoutes({ app, pool });
+    app.get('/api/admin/sales/audit', async (req, res) => {
+        try {
+            const report = await runMonthlySalesIntegrityAudit({ pool, period: req.query.month });
+            res.json({ ok: true, ...report });
+        } catch (err) {
+            res.status(500).json({ ok: false, error: err.message });
+        }
+    });
 }

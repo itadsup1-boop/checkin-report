@@ -340,7 +340,10 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                                         ],
                                         [
                                             { text: 'Sửa xét duyệt', url: customerEditUrl }
-                                        ]
+                                        ],
+                                        ...(String(syncRouting.approval_group_id || '') === String(groupId)
+                                            ? [[{ text: '📋 Khách còn nợ · Nhắc tư vấn viên', callback_data: 'cust_debt:now:all:0' }]]
+                                            : [])
                                     ]
                                 }
                             }

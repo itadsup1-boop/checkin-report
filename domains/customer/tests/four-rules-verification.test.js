@@ -40,8 +40,8 @@ test('Rule 1: VAT được lưu, ghi chú và trừ đúng ra Doanh số sau VAT
         payment_breakdown: pb,
         consultant: 'Huệ tvv'
     }, { escapeHtml: s => String(s || '') });
-    assert.match(html, /VAT:/);
-    assert.match(html, /DS sau VAT:/);
+    assert.match(html, /Thực thu:<\/b> <b>10tr<\/b>/);
+    assert.match(html, /VAT 8%: 800k/);
 });
 
 test('Rule 2: Sửa xét duyệt hỗ trợ gửi kèm media_files (FormData) & upload Drive', () => {

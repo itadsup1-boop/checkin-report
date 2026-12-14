@@ -130,6 +130,21 @@ function aggregateByMode(mode, records) {
     ];
 }
 
+export function debtDeadline(value, issued) {
+    const raw = String(value || '').trim();
+    const vn = /^(\d{1,2})[.\/-](\d{1,2})(?:[.\/-](\d{2}|\d{4}))?$/.exec(raw);
+    const iso = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+    if (!vn && !iso) return '';
+    const day = Number(vn ? vn[1] : iso[3]);
+    const month = Number(vn ? vn[2] : iso[2]);
+    let year = Number(iso ? iso[1] : vn[3] || issued.slice(0, 4));
+    if (year < 100) year += 2000;
+    if (vn && !vn[3] && month < Number(issued.slice(5, 7))) year++;
+    const date = new Date(Date.UTC(year, month - 1, day));
+    if (date.getUTCFullYear() !== year || date.getUTCMonth() + 1 !== month || date.getUTCDate() !== day) return '';
+    return date.toISOString().slice(0, 10);
+}
+
 export function createSummarizeDailyCustomers({ repository, notifier, moment, escapeHtml }) {
     const esc = escapeHtml || (s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'));
 
@@ -180,6 +195,52 @@ export function createSummarizeDailyCustomers({ repository, notifier, moment, es
         }
     }
 
+    async function debtList(chatId, period = 'now', filter = 'all', page = 0) {
+        const group = await repository.findGroup(String(chatId));
+        if (!group?.is_active || group.is_deleted || !['customer', 'customer_record'].includes(group.bot_role) ||
+            String(group.sync_routing?.approval_group_id) !== String(chatId) || resolveGroupMode(group) !== 'approval') return null;
+        const today = moment().utcOffset(7).format('YYYY-MM-DD');
+        const through = period === '0' || period === 'now' ? today : period;
+        if (!moment(through, 'YYYY-MM-DD', true).isValid() || through > today) return null;
+        const from = period === '0' ? null : through.slice(0, 7) + '-01';
+        const records = await repository.findOutstandingDebts(getLinkedTelegramIds(group), from, through);
+        const rows = records.map(r => {
+            const due = debtDeadline(r.debt_due_date, r.record_date_str);
+            const state = r.approval_status !== 'APPROVED' ? 'pending' : !due ? 'unknown'
+                : due < today ? 'late' : due === today ? 'today' : 'future';
+            return { ...r, due, state };
+        });
+        const labels = { late: '🔴 Quá hạn', today: '🟠 Hôm nay', future: '🟢 Chưa đến hạn', unknown: '⚪ Chưa rõ hạn', pending: '⏳ Chờ duyệt' };
+        const order = Object.keys(labels);
+        const view = rows.filter(r => filter === 'all' ? r.state !== 'pending' : filter === r.state)
+            .sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || a.due.localeCompare(b.due));
+        const pages = Math.max(1, Math.ceil(view.length / 6));
+        const current = Math.max(0, Math.min(page, pages - 1));
+        const date = v => v.split('-').reverse().join('/');
+        const cash = v => Number(v).toLocaleString('vi-VN') + 'đ';
+        const clean = v => esc(String(v).replace(/\s+/g, ' ').slice(0, 55));
+        const lines = ['<b>📋 KHÁCH CÒN NỢ</b> · ' + (from ? date(from) + ' – ' + date(through) : 'Tất cả các tháng'),
+            (labels[filter] || 'Đã duyệt') + ' · ' + view.length + ' phiếu · <b>' + cash(view.reduce((s,r) => s + Number(r.debt_amount), 0)) + '</b>'];
+        for (const r of view.slice(current * 6, current * 6 + 6)) {
+            const phone = r.phone_tail ? ' · *****' + r.phone_tail : '';
+            lines.push('', '<b>' + clean(r.customer_name || 'Chưa có tên') + '</b>' + phone,
+                labels[r.state] + (r.due ? ' ' + date(r.due) : '') + ' · <b>' + cash(r.debt_amount) + '</b>',
+                'TV ' + clean(r.consultant || 'chưa phân công') + ' · Phiếu ' + date(r.record_date_str));
+        }
+        if (view.some(r => ['today','late'].includes(r.state))) lines.push('', 'Nhờ tư vấn viên kiểm tra thanh toán và liên hệ khách còn nợ đến hạn hoặc quá hạn.');
+        if (view.some(r => r.state === 'unknown')) lines.push('Nhờ tư vấn viên xác nhận và bổ sung ngày hẹn thanh toán.');
+        if (rows.some(r => r.state === 'pending')) lines.push('Phiếu chờ duyệt được tách riêng, chưa nhắc khách thanh toán.');
+        const button = (text, mode, index = 0, range = period) => ({ text, callback_data: 'cust_debt_view:' + range + ':' + mode + ':' + index });
+        const count = k => rows.filter(r => r.state === k).length;
+        const tab = k => button((filter === k ? '✓ ' : '') + labels[k] + ' (' + count(k) + ')', k);
+        const keyboard = [[tab('late'), tab('today')], [tab('future'), tab('unknown')],
+            [button('Đã duyệt (' + (rows.length - count('pending')) + ')', 'all'), ...(count('pending') ? [tab('pending')] : [])]];
+        if (pages > 1) keyboard.push([...(current ? [button('‹ Trước', filter, current - 1)] : []),
+            button((current + 1) + '/' + pages, filter, current), ...(current + 1 < pages ? [button('Sau ›', filter, current + 1)] : [])]);
+        keyboard.push([button(from ? 'Tất cả các tháng' : 'Chỉ tháng này', 'all', 0, from ? '0' : 'now'), button('↻ Cập nhật', filter, current)]);
+        return { text: lines.join('\n'), reply_markup: { inline_keyboard: keyboard } };
+    }
+
     async function summarizeDailyCustomers() {
         try {
             console.log('[Cron] Khởi chạy tổng hợp báo cáo Ngày + Cộng dồn Tháng lúc 21:00...');
@@ -196,7 +257,11 @@ export function createSummarizeDailyCustomers({ repository, notifier, moment, es
                     : await repository.findRecordsOfDay(group.id, todayStr);
                 const todayRecords = monthRecords.filter(r => toRecordDateKey(r) === todayStr);
                 const html = buildSummary(group, todayRecords, monthRecords, { displayDate, monthLabel });
-                await notifier.sendHtml(group.telegram_group_id, html);
+                const debtButton = resolveGroupMode(group) === 'approval' &&
+                    String(group.sync_routing?.approval_group_id) === String(group.telegram_group_id)
+                    ? { inline_keyboard: [[{ text: '📋 Khách còn nợ · Nhắc tư vấn viên', callback_data: 'cust_debt:' + todayStr + ':all:0' }]] }
+                    : undefined;
+                await notifier.sendHtml(group.telegram_group_id, html, debtButton);
                 console.log(`[Cron] Đã gửi báo cáo tổng hợp Ngày+Tháng cho nhóm: ${group.group_name}`);
             }
         } catch (e) {
@@ -204,5 +269,5 @@ export function createSummarizeDailyCustomers({ repository, notifier, moment, es
         }
     }
 
-    return { summarizeDailyCustomers, sendEndOfDayReminder, buildSummary };
+    return { summarizeDailyCustomers, sendEndOfDayReminder, buildSummary, debtList };
 }

@@ -73,20 +73,26 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
         const net = Math.max(0, rawPaid - vat);
         if (vat > 0) {
             netAfterVatBadge.className = 'split-status split-status--ok';
-            netAfterVatBadge.textContent = `💎 Tổng thu (gồm VAT) ${formatMoney(rawPaid)}đ − VAT ${formatMoney(vat)}đ = Thực thu tính DS NV: ${formatMoney(net)}đ`;
+            netAfterVatBadge.textContent = `💎 Thực thu: ${formatMoney(net)}đ (${vatNote.value.trim() || 'Đã bao gồm VAT'}: ${formatMoney(vat)}đ)`;
         } else {
             netAfterVatBadge.className = 'split-status split-status--idle';
-            netAfterVatBadge.textContent = `💎 Thực thu tính DS NV: ${formatMoney(net)}đ (VAT: 0đ)`;
+            netAfterVatBadge.textContent = `💎 Thực thu: ${formatMoney(net)}đ`;
         }
     };
 
     const applyVatPercent = (pct) => {
         const rawPaid = parseMoney(paidInput?.value || '');
         if (rawPaid <= 0) return;
-        // Tính trực tiếp % VAT trên tổng thực thu (VD: 15.000.000 × 10% = 1.500.000 -> Thực thu tính DS NV = 13.500.000)
         const computed = Math.round((rawPaid * pct) / 100);
         vatAmount.value = formatMoney(computed);
-        vatNote.value = `VAT ${pct}%`;
+        vatNote.value = `Đã bao gồm VAT ${pct}%`;
+        updateVatBadge();
+        updateSplitSummary();
+    };
+
+    const clearVat = () => {
+        vatAmount.value = '';
+        vatNote.value = '';
         updateVatBadge();
         updateSplitSummary();
     };
@@ -315,10 +321,11 @@ export function createSalesSplitSection({ members = [], fieldOptions = {}, field
 
         h('div', { class: 'split-box', style: { marginTop: '8px' } },
             h('div', { class: 'sub-label-row' },
-                h('span', { class: 'sub-label' }, '🧾 VAT & Doanh số sau trừ VAT'),
+                h('span', { class: 'sub-label' }, '🧾 VAT (để trống = Thực thu)'),
                 h('div', { class: 'quick-actions' },
-                    h('button', { type: 'button', class: 'quick-pill', onClick: () => applyVatPercent(8) }, '8% VAT'),
-                    h('button', { type: 'button', class: 'quick-pill', onClick: () => applyVatPercent(10) }, '10% VAT')
+                    h('button', { type: 'button', class: 'quick-pill', onClick: () => applyVatPercent(10) }, 'Đã gồm VAT 10%'),
+                    h('button', { type: 'button', class: 'quick-pill', onClick: () => applyVatPercent(8) }, '8%'),
+                    h('button', { type: 'button', class: 'quick-pill', onClick: clearVat }, 'Bỏ VAT')
                 )
             ),
             h('div', { class: 'form-grid-2' },

@@ -90,6 +90,26 @@ export function computeNetRevenueAfterVat(paidAmount, rawBreakdown) {
     return Math.max(0, paid - pb.vat_amount);
 }
 
+/**
+ * Khóa cứng: nếu có chia doanh số và thực thu sau VAT > 0 thì tổng tiền chia
+ * phải khớp chính xác với Thực thu sau VAT (chống lỗi chia > thực thu hoặc thiếu tiền).
+ */
+export function validateRevenueSplitsMatchNetPaid(splits, netPaidAfterVat) {
+    const net = toNonNegNumber(netPaidAfterVat);
+    if (net <= 0 || !Array.isArray(splits) || splits.length === 0) return { ok: true, sum: 0, diff: 0 };
+    const sum = splits.reduce((acc, s) => acc + toNonNegNumber(s?.amount), 0);
+    const diff = sum - net;
+    if (Math.abs(diff) > 1) {
+        return {
+            ok: false,
+            sum,
+            diff,
+            message: `Tổng tiền Chia DS (${sum.toLocaleString('vi-VN')}đ) không khớp Thực thu sau VAT (${net.toLocaleString('vi-VN')}đ). Vui lòng chỉnh lại cho khớp!`
+        };
+    }
+    return { ok: true, sum, diff: 0 };
+}
+
 /** Chuẩn hoá danh sách chia doanh số cho nhiều nhân sự: [{ name, amount }]. */
 export function parseRevenueSplits(raw, fallbackConsultant = '', fallbackAmount = 0) {
     let list = raw;
@@ -135,13 +155,50 @@ export function staffPlan(headers, records, days) {
     const cores = names.map(extractCoreStaffName);
     if (keys.includes('') || new Set(keys).size !== keys.length) throw Error('Cột nhân sự trống hoặc trùng');
 
-    const resolveAliasIndex = name => {
-        const exact = keys.indexOf(normalizeStaffName(name));
-        if (exact >= 0) return exact;
+    const canonicalHeaderIndex = [];
+    const resolveAliasIndex = (name, limit = names.length, allowTwoWordSuffix = true) => {
+        const key = normalizeStaffName(name);
         const core = extractCoreStaffName(name);
-        const matches = cores.flatMap((v, i) => v && v === core ? [i] : []);
-        return matches.length === 1 ? matches[0] : -1;
+        const coreWords = core ? core.split(' ') : [];
+        const toCanonical = idx => (idx < canonicalHeaderIndex.length ? canonicalHeaderIndex[idx] : idx);
+
+        // 0. Nếu khớp chính xác 1 cột gốc hiện có thì ưu tiên dùng đúng cột đó
+        const exact = keys.indexOf(key);
+        if (exact >= 0 && exact < limit) return toCanonical(exact);
+
+        // 1. Khớp cốt lõi tên (VD: "Huệ" -> "Huệ tvv", "Trang TVVT2" -> "Trang TV V2", "Tv Hằng" -> "Hằng TV")
+        if (core) {
+            const coreMatches = new Set();
+            for (let j = 0; j < limit; j++) {
+                if (cores[j] && cores[j] === core) coreMatches.add(toCanonical(j));
+            }
+            if (coreMatches.size === 1) return [...coreMatches][0];
+        }
+        // 2. Họ tên đầy đủ / tên ghép khớp duy nhất 1 cột gốc
+        //    (VD: "Phạm Thị Nguyên" / "Thao Nguyên" -> "Nguyên", "Trần Phương Hoa" -> "Hoa KTV", "Hoàng Đức Toàn" -> "Toàn KTV", "Trung Anh" -> "BS Trung")
+        const minWords = allowTwoWordSuffix ? 2 : 3;
+        if (coreWords.length >= minWords) {
+            const nameMatches = new Set();
+            for (let j = 0; j < limit; j++) {
+                if (cores[j] && !cores[j].includes(' ') && (core.endsWith(' ' + cores[j]) || core.startsWith(cores[j] + ' '))) {
+                    nameMatches.add(toCanonical(j));
+                }
+            }
+            if (nameMatches.size === 1) return [...nameMatches][0];
+        }
+        // 3. Khớp tiền tố
+        const prefixMatches = new Set();
+        for (let j = 0; j < limit; j++) {
+            if (keys[j].startsWith(key + ' ') || key.startsWith(keys[j] + ' ')) prefixMatches.add(toCanonical(j));
+        }
+        if (prefixMatches.size === 1) return [...prefixMatches][0];
+        return -1;
     };
+
+    for (let j = 0; j < names.length; j++) {
+        const earlier = j === 0 ? -1 : resolveAliasIndex(names[j], j, false);
+        canonicalHeaderIndex.push(earlier >= 0 ? earlier : j);
+    }
 
     const byDay = Array.from({ length: days }, () => []);
     const byRow = new Map();
@@ -157,11 +214,13 @@ export function staffPlan(headers, records, days) {
             const key = normalizeStaffName(name);
             const core = extractCoreStaffName(name);
             let i = resolveAliasIndex(name);
+            if (i >= 0 && i < canonicalHeaderIndex.length) i = canonicalHeaderIndex[i];
             if (i < 0) {
                 i = names.length;
                 names.push(name);
                 keys.push(key);
                 cores.push(core);
+                canonicalHeaderIndex.push(i);
             }
             amounts.set(i, (amounts.get(i) || 0) + amount);
             const legacy = String(r.service || '').trim();
@@ -308,8 +367,9 @@ export function buildApprovalCardHtml(record, { escapeHtml, status = APPROVAL_ST
             [record.commitment ? `<b>Cam kết:</b> ${escapeHtml(record.commitment)}` : '', record.warranty ? `<b>BH:</b> ${escapeHtml(record.warranty)}` : '', record.gift ? `<b>Tặng:</b> ${escapeHtml(record.gift)}` : ''].filter(Boolean).join(' | ')
         ] : []),
         '————————————',
-        `<b>Tổng bill:</b> ${fmtVnd(bill)} | <b>Thực thu:</b> <b>${fmtVnd(paid)}</b> | <b>Nợ:</b> ${debtLine}`,
-        ...(pb.vat_amount > 0 ? [`<b>VAT:</b> ${fmtVnd(pb.vat_amount)}${pb.vat_note ? ` (${escapeHtml(pb.vat_note)})` : ''} | <b>DS sau VAT:</b> <b>${fmtVnd(Math.max(0, paid - pb.vat_amount))}</b>`] : []),
+        pb.vat_amount > 0
+            ? `<b>Tổng bill:</b> ${fmtVnd(bill)} | <b>Thực thu:</b> <b>${fmtVnd(Math.max(0, paid - pb.vat_amount))}</b> <i>(${escapeHtml(pb.vat_note || 'Đã bao gồm VAT')}: ${fmtVnd(pb.vat_amount)})</i> | <b>Nợ:</b> ${debtLine}`
+            : `<b>Tổng bill:</b> ${fmtVnd(bill)} | <b>Thực thu:</b> <b>${fmtVnd(paid)}</b> | <b>Nợ:</b> ${debtLine}`,
         ...(payParts.length > 0 ? [`<b>Hình thức TT:</b> ${payParts.join(' · ')}`] : []),
         ...(pb.taxi_fee > 0 ? [`<b>Tiền xe:</b> ${fmtVnd(pb.taxi_fee)}`] : []),
         `<b>Chia DS:</b> ${splitLine}`,
