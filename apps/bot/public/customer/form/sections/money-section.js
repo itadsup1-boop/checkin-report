@@ -45,17 +45,31 @@ export function createMoneySection({ members = [], fieldOptions = {}, fieldDefs 
         ? (() => { const i = textInput({ placeholder: '0', inputMode: 'numeric' }); attachNumericFormat(i); return i; })()
         : comboSelect({ options: ktvOpts, placeholder: ktvDef?.label || 'KTV thực hiện' });
 
+    const fullPaidBtn = h('button', {
+        type: 'button',
+        class: 'quick-pill',
+        onClick: () => {
+            if (bill.value.trim()) {
+                paid.value = bill.value;
+                paid.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+        }
+    }, '⚡ Thu đủ 100%');
+
     const node = card(
-        sectionTitle('2. Tổng bill & Thực thu'),
-        h('div', { class: 'form-grid-3' },
-            field({ label: 'Tổng bill', required: true, input: bill }),
-            field({ label: 'Thực thu', required: true, input: paid }),
-            field({ label: 'Còn nợ', input: debt })
+        h('div', { class: 'section-header-row' },
+            sectionTitle('2. Tổng bill & Thực thu'),
+            fullPaidBtn
         ),
         h('div', { class: 'form-grid-2' },
-            field({ label: 'Bảo hành', input: warranty }),
+            field({ label: 'Tổng bill', required: true, input: bill }),
+            field({ label: 'Thực thu', required: true, input: paid })
+        ),
+        h('div', { class: 'form-grid-2' },
+            field({ label: 'Còn nợ (tự tính)', input: debt }),
             field({ label: 'KTV thực hiện', input: operator })
-        )
+        ),
+        field({ label: 'Bảo hành', input: warranty })
     );
 
     return {

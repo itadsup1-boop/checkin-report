@@ -828,6 +828,123 @@ export function createBranchReportRepository({ pool }) {
         return res.rows.map(r => ({ ...r, phone: maskCustomerPhone(r.phone) }));
     }
 
+    /**
+     * Tự động tổng hợp số liệu đón khách & doanh số đã duyệt từ cụm Xét duyệt/Lễ tân/Bàn giao
+     * nối sang nhóm BCDS này trong 1 ngày (dùng cho đối soát & tự động đổ số liệu sang BCDS).
+     */
+    async function aggregateApprovedSalesForBranch({ telegramGroupId, reportDate }) {
+        const tgId = String(telegramGroupId || '').trim();
+        if (!tgId || !reportDate) return { totals: { don_moi: 0, don_cu: 0, khach_bong: 0, ds_moi: 0, ds_cu: 0, ds_tong: 0, bill_tong: 0, debt_tong: 0 }, by_staff: [] };
+        const linkedRes = await pool.query(
+            `SELECT id FROM public.telegram_groups
+             WHERE telegram_group_id = $1 OR sync_routing->>'sales_group_id' = $1`,
+            [tgId]
+        );
+        const groupIds = linkedRes.rows.map(r => r.id);
+        if (groupIds.length === 0) {
+            return { totals: { don_moi: 0, don_cu: 0, khach_bong: 0, ds_moi: 0, ds_cu: 0, ds_tong: 0, bill_tong: 0, debt_tong: 0 }, by_staff: [] };
+        }
+        const [recRes, histRes] = await Promise.all([
+            pool.query(
+                `SELECT id, customer_name, COALESCE(phone, '') AS phone,
+                        customer_type, tour_type, workflow_stage, approval_status,
+                        COALESCE(bill_amount, 0)::numeric AS bill_amount,
+                        COALESCE(paid_amount, 0)::numeric AS paid_amount,
+                        COALESCE(debt_amount, 0)::numeric AS debt_amount,
+                        payment_breakdown, consultant, revenue_splits
+                 FROM public.customer_records
+                 WHERE group_id = ANY($1::uuid[])
+                   AND record_date = $2::date
+                   AND workflow_stage IS DISTINCT FROM 'DELETED'`,
+                [groupIds, reportDate]
+            ),
+            pool.query(
+                `SELECT DISTINCT right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 5) AS phone_tail
+                 FROM public.customer_records
+                 WHERE group_id = ANY($1::uuid[])
+                   AND record_date < $2::date
+                   AND workflow_stage IS DISTINCT FROM 'DELETED'
+                   AND length(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g')) >= 5`,
+                [groupIds, reportDate]
+            )
+        ]);
+        const historicalPhones = new Set((histRes.rows || []).map(r => r.phone_tail).filter(Boolean));
+        const totals = { tong_khach: 0, don_moi: 0, don_cu: 0, khach_bong: 0, ds_moi: 0, ds_cu: 0, ds_tong: 0, vat_tong: 0, ds_sau_vat: 0, bill_tong: 0, debt_tong: 0 };
+        const staffMap = new Map();
+        // Đếm đầu khách duy nhất theo 5 số cuối SĐT (fallback tên KH) — KHÔNG đếm theo số lượng nhân viên báo cáo
+        const visitByKey = new Map();
+        const getPhoneTail = (r) => {
+            const digits = String(r.phone || '').replace(/\D/g, '');
+            return digits.length >= 5 ? digits.slice(-5) : '';
+        };
+        const getVisitKey = (r) => {
+            const tail = getPhoneTail(r);
+            if (tail) return `p:${tail}`;
+            const name = String(r.customer_name || '').toLowerCase().replace(/\s+/g, ' ').trim();
+            return name ? `n:${name}` : `id:${r.id}`;
+        };
+        const addStaff = (rawName, isOld, amount) => {
+            const name = String(rawName || '').trim();
+            if (!name || amount <= 0) return;
+            const key = name.toLowerCase();
+            if (!staffMap.has(key)) staffMap.set(key, { name, ds_moi: 0, ds_cu: 0, ds_tong: 0, count: 0 });
+            const row = staffMap.get(key);
+            row.ds_tong += amount;
+            if (isOld) row.ds_cu += amount;
+            else row.ds_moi += amount;
+            row.count += 1;
+        };
+        for (const r of recRes.rows) {
+            const tail = getPhoneTail(r);
+            const isReturningByPhone = Boolean(tail && historicalPhones.has(tail));
+            const isOld = isReturningByPhone || r.customer_type === 'OLD' || r.tour_type === 'KC' || r.tour_type === 'TTCN';
+            const vKey = getVisitKey(r);
+            const isBong = r.workflow_stage === 'BONG';
+            const isRejected = r.approval_status === 'REJECTED';
+            if (!isRejected || isBong) {
+                const prev = visitByKey.get(vKey);
+                if (!prev) {
+                    visitByKey.set(vKey, { isOld, isBong });
+                } else {
+                    if (!isBong) prev.isBong = false;
+                    if (isOld) prev.isOld = true;
+                }
+            }
+            if (isBong || isRejected) continue;
+            if (r.approval_status !== 'APPROVED') continue;
+            const paid = Number(r.paid_amount || 0);
+            const bill = Number(r.bill_amount || 0);
+            const debt = Number(r.debt_amount || 0);
+            let pb = r.payment_breakdown;
+            if (typeof pb === 'string') { try { pb = JSON.parse(pb); } catch { pb = {}; } }
+            const vat = Math.max(0, Number(pb?.vat_amount || 0));
+            const netPaid = Math.max(0, paid - vat);
+            totals.bill_tong += bill;
+            totals.ds_tong += paid;
+            totals.vat_tong += vat;
+            totals.ds_sau_vat += netPaid;
+            totals.debt_tong += debt;
+            if (isOld) totals.ds_cu += netPaid;
+            else totals.ds_moi += netPaid;
+            const splits = Array.isArray(r.revenue_splits) ? r.revenue_splits : [];
+            if (splits.length > 0) {
+                for (const s of splits) addStaff(s?.name, isOld, Number(s?.amount || 0));
+            } else if (netPaid > 0) {
+                addStaff(r.consultant, isOld, netPaid);
+            }
+        }
+        for (const visit of visitByKey.values()) {
+            if (visit.isBong) totals.khach_bong += 1;
+            else if (visit.isOld) totals.don_cu += 1;
+            else totals.don_moi += 1;
+        }
+        totals.tong_khach = totals.don_moi + totals.don_cu;
+        return {
+            totals,
+            by_staff: [...staffMap.values()].sort((a, b) => b.ds_tong - a.ds_tong)
+        };
+    }
+
     return {
         findActiveBranchReportGroups,
         findGroupByTelegramId,
@@ -860,6 +977,7 @@ export function createBranchReportRepository({ pool }) {
         upsertEmployeeKpi,
         deleteEmployeeKpi,
         tryClaimCronRun,
-        findRecentCustomersForBranch
+        findRecentCustomersForBranch,
+        aggregateApprovedSalesForBranch
     };
 }

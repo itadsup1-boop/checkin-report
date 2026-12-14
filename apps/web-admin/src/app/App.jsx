@@ -41,6 +41,7 @@ import SettingsManagement from '../features/settings/SettingsManagement.jsx';
 import CompanyHolidayManagement from '../features/holidays/CompanyHolidayManagement.jsx';
 import RetailManagement from '../features/retail/RetailManagement.jsx';
 import TelesaleManagement from '../features/telesale/TelesaleManagement.jsx';
+import LeadRoutingManagement from '../features/lead-routing/LeadRoutingManagement.jsx';
 import PersonalDmReportsManagement from '../features/personal-dm/PersonalDmReportsManagement.jsx';
 import BranchReportManagement from '../features/branch-report/BranchReportManagement.jsx';
 import PenaltyManagement from '../features/penalties/PenaltyManagement.jsx';
@@ -76,6 +77,7 @@ const TABS = [
   { id: 'access-codes', path: '/ma-kich-hoat', label: 'Mã kích hoạt giao việc', icon: KeyRound, needsSuperAdmin: true },
   { id: 'penalties', path: '/danh-muc-phat', label: 'Danh mục phạt', icon: AlertTriangle },
   { id: 'telesale', path: '/telesale', label: 'Báo cáo Telesale', icon: PhoneCall },
+  { id: 'lead-routing', path: '/pheu-chia-so', label: 'Phễu & Chia số tự động', icon: TrendingUp },
   { id: 'sales-approval', path: '/xet-duyet-doanh-so', label: 'Xét duyệt Doanh số', icon: TrendingUp },
   { id: 'admins', path: '/tai-khoan', label: 'Tài khoản quản trị', icon: Shield, needsSuperAdmin: true }
 ];
@@ -113,7 +115,7 @@ const SIDEBAR_SECTIONS = [
     order: '10',
     label: 'Doanh số',
     icon: TrendingUp,
-    children: ['branch-report', 'sales-approval', 'telesale']
+    children: ['branch-report', 'sales-approval', 'telesale', 'lead-routing']
   },
   { key: 'admins', order: '11', label: 'Tài khoản quản trị', icon: Shield, tabId: 'admins' }
 ];
@@ -410,6 +412,7 @@ function AdminShell({ user, onLogout, onSessionExpired }) {
           )}
         />
         <Route path="/telesale" element={guard(canAccessGeneralAdmin && canAccessTab('telesale')) ?? <TelesaleManagement selectedGroupId={selectedGroupId} onSelectGroup={setSelectedGroupId} />} />
+        <Route path="/pheu-chia-so" element={guard(canAccessGeneralAdmin && canAccessTab('telesale')) ?? <LeadRoutingManagement groups={displayGroups} />} />
         <Route path="/bao-cao-co-so" element={guard(canAccessGeneralAdmin && canAccessTab('branch-report')) ?? <BranchReportManagement selectedGroupId={selectedGroupId} onSelectGroup={setSelectedGroupId} />} />
         <Route path="/ke-toan" element={guard(canAccessGeneralAdmin && canAccessTab('accounting')) ?? <AccountingOverview groups={displayGroups} onNavigate={navigateTo} />} />
         <Route path="/danh-muc-phat" element={guard(canAccessGeneralAdmin && canAccessTab('penalties')) ?? <PenaltyManagement selectedGroupId={selectedGroupId} />} />

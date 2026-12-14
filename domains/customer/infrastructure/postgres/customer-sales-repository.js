@@ -138,6 +138,7 @@ export function createCustomerSalesRepository({ pool }) {
                  payment_breakdown = COALESCE($17::jsonb, payment_breakdown),
                  revenue_splits = COALESCE($18::jsonb, revenue_splits),
                  sales_note = COALESCE($19, sales_note),
+                 consultant = COALESCE(NULLIF($22, ''), consultant),
                  approval_status = 'APPROVED',
                  approved_by_telegram_id = $20,
                  approved_by_name = $21,
@@ -154,7 +155,8 @@ export function createCustomerSalesRepository({ pool }) {
                 p.gift ?? null, bill, paid, debt, p.debt_due_date ?? null,
                 p.payment_breakdown ? JSON.stringify(p.payment_breakdown) : null,
                 p.revenue_splits ? JSON.stringify(p.revenue_splits) : null,
-                p.sales_note ?? null, String(approverTelegramId || ''), approverName || 'Admin'
+                p.sales_note ?? null, String(approverTelegramId || ''), approverName || 'Admin',
+                p.consultant ? String(p.consultant).trim() : null
             ]
         );
         return res.rows[0] ? { ...cur, ...res.rows[0] } : null;

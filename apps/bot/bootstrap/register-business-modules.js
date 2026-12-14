@@ -6,6 +6,7 @@ import { registerRetailCheckinModule } from '../../../domains/retail-checkin/ind
 import { registerTelesaleModule } from '../../../domains/telesale/index.js';
 import { registerBranchReportBotModule } from '../../../domains/branch-report/index.js';
 import { registerTaskManagementModule } from '../../../domains/task-management/index.js';
+import { registerLeadRoutingModule } from '../../../domains/lead-routing/index.js';
 import { getGroupRole } from '../role_guard.js';
 
 export function registerBusinessModules({
@@ -99,6 +100,18 @@ export function registerBusinessModules({
         getDocById,
         getGroupRole,
         sendMessageToRoleGroup
+    });
+
+    // Module tự động hóa khép kín Team Page -> Chia số Tele (Round-Robin + SLA) -> Báo hẹn -> Phễu -> Tổng đài ghi âm
+    registerLeadRoutingModule({
+        botApp,
+        bot,
+        pool,
+        cron,
+        getDocById,
+        escapeHtml,
+        getOrCreateCustomerFolder,
+        uploadToDrive
     });
 
     // Module quản lý & giao việc — mặc định TẮT, bật bằng TASK_MANAGEMENT_ENABLED=true.

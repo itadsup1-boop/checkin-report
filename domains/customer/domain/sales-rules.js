@@ -31,6 +31,19 @@ export function normalizeStaffName(name) {
         .trim();
 }
 
+const STAFF_ROLE_TOKENS = new Set([
+    'tvv', 'tv', 'tvvt2', 'tvv2', 't2', 'v2', 't1', 'v1', 'ktv',
+    'bs', 'bsi', 'bac', 'si', 'cskh', 'sale', 'sales', 'nv', 'uk', 'us', 'mdt'
+]);
+
+/** Rút gọn tên gốc (bỏ chức danh TVV/KTV/BS/T2/V2...) để gộp bí danh về đúng cột nhân sự. */
+export function extractCoreStaffName(name) {
+    const norm = normalizeStaffName(name).replace(/[.\-_/()]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!norm) return '';
+    const tokens = norm.split(' ').filter(t => t && !STAFF_ROLE_TOKENS.has(t));
+    return tokens.join(' ') || norm;
+}
+
 function toNonNegNumber(val) {
     const n = Number(val);
     return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
@@ -53,7 +66,9 @@ export function parsePaymentBreakdown(raw, fallbackPaidAmount = 0) {
         installment_fee: toNonNegNumber(src.installment_fee),
         deposit: toNonNegNumber(src.deposit),
         taxi_fee: toNonNegNumber(src.taxi_fee),
-        discount: toNonNegNumber(src.discount)
+        discount: toNonNegNumber(src.discount),
+        vat_amount: toNonNegNumber(src.vat_amount),
+        vat_note: String(src.vat_note || '').trim()
     };
 
     const sumMethods = breakdown.cash + breakdown.transfer_personal
@@ -66,6 +81,13 @@ export function parsePaymentBreakdown(raw, fallbackPaidAmount = 0) {
     }
 
     return breakdown;
+}
+
+/** Tính doanh số thực thu sau khi trừ VAT (không âm). */
+export function computeNetRevenueAfterVat(paidAmount, rawBreakdown) {
+    const paid = toNonNegNumber(paidAmount);
+    const pb = parsePaymentBreakdown(rawBreakdown, paid);
+    return Math.max(0, paid - pb.vat_amount);
 }
 
 /** Chuẩn hoá danh sách chia doanh số cho nhiều nhân sự: [{ name, amount }]. */
@@ -106,11 +128,21 @@ export function parseRevenueSplits(raw, fallbackConsultant = '', fallbackAmount 
     return Array.from(merged.values());
 }
 
-// Preserve header order. A short name is an alias only if it matches one existing column.
+// Preserve header order. A short/full name or role-variant is an alias only if it matches one existing column.
 export function staffPlan(headers, records, days) {
     const names = [...headers];
     const keys = names.map(normalizeStaffName);
+    const cores = names.map(extractCoreStaffName);
     if (keys.includes('') || new Set(keys).size !== keys.length) throw Error('Cột nhân sự trống hoặc trùng');
+
+    const resolveAliasIndex = name => {
+        const exact = keys.indexOf(normalizeStaffName(name));
+        if (exact >= 0) return exact;
+        const core = extractCoreStaffName(name);
+        const matches = cores.flatMap((v, i) => v && v === core ? [i] : []);
+        return matches.length === 1 ? matches[0] : -1;
+    };
+
     const byDay = Array.from({ length: days }, () => []);
     const byRow = new Map();
     const services = new Map();
@@ -119,18 +151,17 @@ export function staffPlan(headers, records, days) {
         const rn = Number(r.sales_sheet_row_number);
         if (!Number.isInteger(rn) || rn < 5 || byRow.has(rn) || !byDay[r.day - 1]) throw Error('Thiếu hoặc trùng dòng phiếu');
         const amounts = new Map();
+        const netPaid = computeNetRevenueAfterVat(r.paid_amount, r.payment_breakdown);
         let total = 0;
-        for (const { name, amount, service } of parseRevenueSplits(r.revenue_splits, r.consultant, r.paid_amount)) {
+        for (const { name, amount, service } of parseRevenueSplits(r.revenue_splits, r.consultant, netPaid)) {
             const key = normalizeStaffName(name);
-            let i = keys.indexOf(key);
+            const core = extractCoreStaffName(name);
+            let i = resolveAliasIndex(name);
             if (i < 0) {
-                const matches = keys.flatMap((v, j) => v.startsWith(key + ' ') || key.startsWith(v + ' ') ? [j] : []);
-                if (matches.length === 1) i = matches[0];
-                else {
-                    i = names.length;
-                    names.push(name);
-                    keys.push(key);
-                }
+                i = names.length;
+                names.push(name);
+                keys.push(key);
+                cores.push(core);
             }
             amounts.set(i, (amounts.get(i) || 0) + amount);
             const legacy = String(r.service || '').trim();
@@ -142,7 +173,7 @@ export function staffPlan(headers, records, days) {
             total += amount;
         }
         if (!Number.isFinite(total)) throw Error('Số tiền chia không hợp lệ');
-        const delta = total - Number(r.paid_amount);
+        const delta = total - netPaid;
         if (delta) exceptions++;
         difference += delta;
         allocated += total;
@@ -191,7 +222,7 @@ export const fmtVnd = amount => {
 /** Dựng đoạn chi tiết thanh toán + chia doanh số để gắn vào tin nhắn Telegram. */
 export function formatSalesDetailsHtml(record, escapeHtml) {
     const pb = parsePaymentBreakdown(record.payment_breakdown ?? record.paymentBreakdown, record.paid_amount ?? record.paidAmount);
-    const splits = parseRevenueSplits(record.revenue_splits ?? record.revenueSplits, record.consultant, record.paid_amount ?? record.paidAmount);
+    const splits = parseRevenueSplits(record.revenue_splits ?? record.revenueSplits, record.consultant, computeNetRevenueAfterVat(record.paid_amount ?? record.paidAmount, pb));
     const tour = resolveTourType(record.tour_type ?? record.tourType, record.customer_type ?? record.customerType);
 
     const lines = [];
@@ -217,6 +248,10 @@ export function formatSalesDetailsHtml(record, escapeHtml) {
     if (payParts.length > 0) {
         lines.push(`<b>Hình thức TT:</b> ${payParts.join(' · ')}`);
     }
+    if (pb.vat_amount > 0) {
+        const netAfterVat = Math.max(0, toNonNegNumber(record.paid_amount ?? record.paidAmount) - pb.vat_amount);
+        lines.push(`<b>VAT:</b> ${fmtVnd(pb.vat_amount)}${pb.vat_note ? ` (${escapeHtml(pb.vat_note)})` : ''} → <b>DS sau VAT:</b> <b>${fmtVnd(netAfterVat)}</b>`);
+    }
 
     if (splits.length > 0) {
         const splitText = splits.map(s => `${escapeHtml(s.name)}${s.service ? ' · ' + escapeHtml(s.service) : ''}: ${fmtVnd(s.amount)}`).join(' | ');
@@ -238,15 +273,15 @@ export function buildApprovalCardHtml(record, { escapeHtml, status = APPROVAL_ST
     const paid = toNonNegNumber(record.paid_amount ?? record.paidAmount);
     const debt = toNonNegNumber(record.debt_amount ?? record.debtAmount);
     const pb = parsePaymentBreakdown(record.payment_breakdown ?? record.paymentBreakdown, paid);
-    const splits = parseRevenueSplits(record.revenue_splits ?? record.revenueSplits, record.consultant, paid);
+    const splits = parseRevenueSplits(record.revenue_splits ?? record.revenueSplits, record.consultant, computeNetRevenueAfterVat(paid, pb));
     const dateStr = formatSheetDateVN(record.record_date ?? record.recordDate);
     const tour = resolveTourType(record.tour_type ?? record.tourType, record.customer_type ?? record.customerType);
     const customerLabel = tour === 'KC' ? 'Khách cũ' : (tour === 'FAIL' ? 'Khách FAIL' : 'Khách mới');
     const debtDue = record.debt_due_date ?? record.debtDueDate ?? '';
     const debtLine = debt > 0 && debtDue ? `${fmtVnd(debt)} (Hạn TT: ${escapeHtml(debtDue)})` : fmtVnd(debt);
     const splitLine = splits.length > 0
-        ? splits.map(s => `${escapeHtml(s.name)}${s.service ? ' · ' + escapeHtml(s.service) : ''}: ${fmtVnd(s.amount)}`).join(' | ')
-        : escapeHtml(record.consultant || '');
+        ? splits.map(s => `${escapeHtml(s.name)}${s.service ? ' · ' + escapeHtml(s.service) : ''}: ${fmtVnd(s.amount)}`).join('\n')
+        : 'Chưa phân bổ';
 
     const payParts = [];
     if (pb.cash > 0) payParts.push(`TM: ${fmtVnd(pb.cash)}`);
@@ -274,6 +309,7 @@ export function buildApprovalCardHtml(record, { escapeHtml, status = APPROVAL_ST
         ] : []),
         '————————————',
         `<b>Tổng bill:</b> ${fmtVnd(bill)} | <b>Thực thu:</b> <b>${fmtVnd(paid)}</b> | <b>Nợ:</b> ${debtLine}`,
+        ...(pb.vat_amount > 0 ? [`<b>VAT:</b> ${fmtVnd(pb.vat_amount)}${pb.vat_note ? ` (${escapeHtml(pb.vat_note)})` : ''} | <b>DS sau VAT:</b> <b>${fmtVnd(Math.max(0, paid - pb.vat_amount))}</b>`] : []),
         ...(payParts.length > 0 ? [`<b>Hình thức TT:</b> ${payParts.join(' · ')}`] : []),
         ...(pb.taxi_fee > 0 ? [`<b>Tiền xe:</b> ${fmtVnd(pb.taxi_fee)}`] : []),
         `<b>Chia DS:</b> ${splitLine}`,

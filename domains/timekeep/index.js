@@ -68,6 +68,56 @@ import { registerWeeklyPenaltyCron } from './interfaces/cron/register-weekly-pen
 
 // Only rounded cells leave this server. Never send Telegram or employee data.
 const areaCache = new Map();
+
+function formatParts(parts) {
+    return [...new Set(parts.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim()))].join(', ').slice(0, 100);
+}
+
+async function lookupPhoton(lat, lon, request) {
+    try {
+        const res = await request('https://photon.komoot.io/reverse?lat=' + lat + '&lon=' + lon + '&limit=1&radius=0.3', {
+            signal: AbortSignal.timeout(2000), headers: { 'Accept-Language': 'vi' }
+        });
+        if (!res.ok) return '';
+        const p = (await res.json())?.features?.[0]?.properties;
+        if (!p) return '';
+        const street = p.street || (p.osm_key === 'highway' ? p.name : '');
+        return formatParts([street, p.district || p.locality, p.city || p.county || p.state]);
+    } catch { return ''; }
+}
+
+async function lookupNominatim(lat, lon, request) {
+    try {
+        const res = await request(
+            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lon}&accept-language=vi&zoom=18`,
+            {
+                signal: AbortSignal.timeout(3000),
+                headers: { 'User-Agent': 'MeditechTimekeepBot/1.0 (admin@adsup.vn)', 'Accept-Language': 'vi' }
+            }
+        );
+        if (!res.ok) return '';
+        const data = await res.json();
+        const a = data?.address || {};
+        const road = [a.house_number, a.road || a.pedestrian || a.residential].filter(Boolean).join(' ').trim() || data?.name || '';
+        const ward = a.suburb || a.quarter || a.neighbourhood || a.village || '';
+        const district = a.city_district || a.district || a.county || '';
+        const city = a.city || a.state || '';
+        return formatParts([road, ward, district, city]);
+    } catch { return ''; }
+}
+
+async function lookupBigDataCloud(lat, lon, request) {
+    try {
+        const res = await request(
+            `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lon}&localityLanguage=vi`,
+            { signal: AbortSignal.timeout(2500) }
+        );
+        if (!res.ok) return '';
+        const data = await res.json();
+        return formatParts([data?.locality, data?.city || data?.principalSubdivision]);
+    } catch { return ''; }
+}
+
 export async function lookupAttendanceArea(location, request = fetch) {
     if (!location?.valid) return '';
     const lat = location.latitude.toFixed(3);
@@ -78,20 +128,11 @@ export async function lookupAttendanceArea(location, request = fetch) {
     if (areaCache.size >= 512) areaCache.delete(areaCache.keys().next().value);
     const entry = { until: Date.now() + 30000 };
     entry.value = (async () => {
-        try {
-            const res = await request('https://photon.komoot.io/reverse?lat=' + lat + '&lon=' + lon + '&limit=1&radius=0.3', {
-                signal: AbortSignal.timeout(2300), headers: { 'Accept-Language': 'vi' }
-            });
-            if (!res.ok) return '';
-            const p = (await res.json()).features?.[0]?.properties;
-            if (!p) return '';
-            const street = p.street || (p.osm_key === 'highway' ? p.name : '');
-            const parts = [street, p.district || p.locality, p.city || p.county || p.state]
-                .filter(v => typeof v === 'string' && v.trim()).map(v => v.trim());
-            const name = [...new Set(parts)].join(', ').slice(0, 100);
-            if (name) entry.until = Date.now() + 86400000;
-            return name;
-        } catch { return ''; }
+        const name = (await lookupPhoton(lat, lon, request))
+            || (await lookupNominatim(lat, lon, request))
+            || (await lookupBigDataCloud(lat, lon, request));
+        if (name) entry.until = Date.now() + 86400000;
+        return name;
     })();
     areaCache.set(key, entry);
     return entry.value;

@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+  <title>Tổng đài Gọi & Ghi âm — Tele</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #131c31;
+      --border: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #16a34a;
+      --red: #dc2626;
+      --blue: #0284c7;
+      --amber: #d97706;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: radial-gradient(circle at top, #172554 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .wrap { width: 100%; max-width: 420px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 20px;
+      box-shadow: 0 20px 45px rgba(0,0,0,0.45);
+    }
+    .top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 14px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .pill {
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-weight: 600;
+      font-size: 11px;
+      background: #1e293b;
+      color: #cbd5e1;
+    }
+    .pill.ready { background: rgba(22,163,74,.2); color: #4ade80; }
+    .pill.warn { background: rgba(217,119,6,.2); color: #fbbf24; }
+    .pill.calling { background: rgba(2,132,199,.25); color: #38bdf8; }
+    .cust-name { font-size: 22px; font-weight: 800; text-align: center; margin: 4px 0; }
+    .phone { font-size: 26px; font-weight: 700; text-align: center; color: #38bdf8; letter-spacing: 1px; margin: 6px 0; }
+    .meta { text-align: center; font-size: 13px; color: var(--muted); margin-bottom: 14px; }
+    .timer {
+      text-align: center;
+      font-size: 30px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: #4ade80;
+      min-height: 38px;
+      margin: 8px 0;
+    }
+    .rec-badge {
+      display: none;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      font-size: 12px;
+      color: #fca5a5;
+      margin-bottom: 14px;
+    }
+    .rec-badge.on { display: flex; }
+    .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: #ef4444; animation: pulse 1.2s infinite; }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.25} }
+    .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 10px; }
+    .btn {
+      border: 0;
+      border-radius: 14px;
+      padding: 14px 12px;
+      font-size: 15px;
+      font-weight: 700;
+      color: #fff;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      text-decoration: none;
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-call { background: var(--green); grid-column: span 2; font-size: 17px; padding: 16px; }
+    .btn-hangup { background: var(--red); }
+    .btn-mute { background: #334155; }
+    .btn-mute.active { background: var(--amber); }
+    .btn-sim { background: #1e293b; border: 1px solid #334155; grid-column: span 2; font-size: 13px; color: #cbd5e1; padding: 11px; }
+    .outcomes { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border); }
+    .outcomes-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); margin-bottom: 10px; }
+    .outcome-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .btn-out {
+      background: #1e293b;
+      border: 1px solid #334155;
+      color: #e2e8f0;
+      border-radius: 11px;
+      padding: 11px 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-out:active { transform: scale(.98); }
+    .btn-out.primary { background: rgba(2,132,199,.2); border-color: #0284c7; color: #7dd3fc; }
+    .btn-out.danger { grid-column: span 2; color: #fca5a5; }
+    .status-msg { text-align: center; font-size: 13px; color: #94a3b8; margin-top: 12px; min-height: 18px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="top">
+        <span id="extLabel">Máy nhánh: —</span>
+        <span id="pbxBadge" class="pill">Đang kết nối...</span>
+      </div>
+      <div id="custName" class="cust-name">Đang tải thông tin...</div>
+      <div id="custPhone" class="phone">—</div>
+      <div id="custMeta" class="meta"></div>
+
+      <div id="callTimer" class="timer"></div>
+      <div id="recBadge" class="rec-badge"><span class="rec-dot"></span>Đang tự động ghi âm 2 chiều trên tổng đài</div>
+
+      <div class="actions">
+        <button id="btnCall" class="btn btn-call" type="button">📞 Bấm gọi qua Tổng đài (Tự ghi âm)</button>
+        <button id="btnMute" class="btn btn-mute hidden" type="button">🔇 Tắt Mic</button>
+        <button id="btnHangup" class="btn btn-hangup hidden" type="button">📵 Cúp máy</button>
+        <a id="btnSimFallback" class="btn btn-sim hidden" href="#">📱 Gọi dự phòng bằng SIM máy</a>
+      </div>
+
+      <div id="statusMsg" class="status-msg"></div>
+
+      <div id="outcomeBox" class="outcomes hidden">
+        <div class="outcomes-title">Chốt kết quả nhanh sau cuộc gọi</div>
+        <div class="outcome-grid">
+          <button class="btn-out primary" data-act="book_today">📅 Hẹn HÔM NAY</button>
+          <button class="btn-out primary" data-act="book_tomorrow">📅 Hẹn NGÀY MAI</button>
+          <button class="btn-out" data-act="no_answer">📞 Đang chăm / K nghe</button>
+          <button class="btn-out" data-act="need_page">🆘 Nhờ Page hỗ trợ</button>
+          <button class="btn-out danger" data-act="junk">🗑️ Số rác</button>
+        </div>
+      </div>
+    </div>
+  </div>
+  <audio id="remoteAudio" autoplay playsinline></audio>
+  <script src="https://cdn.jsdelivr.net/npm/sip.js@0.21.2/dist/sip.min.js"></script>
+  <script src="/dialer/dialer.js"></script>
+</body>
+</html>

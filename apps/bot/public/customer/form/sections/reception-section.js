@@ -211,8 +211,14 @@ function mergeUnique(...lists) {
     return out;
 }
 
-export function createReceptionSection({ chatId, members = [], fieldOptions = {}, fieldDefs = {} } = {}) {
+export function createReceptionSection({ chatId, members = [], fieldOptions = {}, fieldDefs = {}, currentTgId = null, currentTgName = '' } = {}) {
     const memberLabels = members.map(m => m.name).filter(Boolean);
+    const isKtvPosition = (pos) => /ktv|kỹ thuật viên|ky thuat vien/i.test(String(pos || ''));
+    const ktvMembers = members.filter(m => isKtvPosition(m.position));
+    const ktvOptions = mergeUnique(ktvMembers.map(m => m.name), memberLabels);
+    const currentKtvMember = currentTgId
+        ? ktvMembers.find(m => String(m.telegram_id || '') === String(currentTgId))
+        : null;
     const opts = (key, extra = []) => {
         if (fieldDefs[key]) {
             const configured = Array.isArray(fieldDefs[key].options) ? fieldDefs[key].options : [];
@@ -254,6 +260,12 @@ export function createReceptionSection({ chatId, members = [], fieldOptions = {}
         teleName: makeComboOrText('tele_name', 'Chọn Tele', memberLabels),
         funnel: makeComboOrText('funnel', 'Nguồn khách'),
         doctorName: makeComboOrText('doctor_name', 'Chọn Bác sĩ thực hiện', memberLabels.filter(n => /bs|bác sĩ/i.test(n))),
+        ktvPrimary: ktvOptions.length > 0
+            ? comboSelect({ options: ktvOptions, placeholder: 'Chọn KTV đón khách (tính công tour)' })
+            : textInput({ placeholder: 'Tên KTV đón khách (tính công tour)' }),
+        ktvSecondary: ktvOptions.length > 0
+            ? comboSelect({ options: ktvOptions, placeholder: 'KTV đi cùng (nếu có, chia 0.5)' })
+            : textInput({ placeholder: 'KTV đi cùng (tùy chọn)' }),
         condition: makeComboOrText('customer_condition', 'Mô tả tình trạng hiện tại của khách hàng...'),
         service: makeComboOrText('service', 'Dịch vụ dự kiến'),
         note: textInput({ placeholder: 'Ghi chú lễ tân...' })
@@ -327,6 +339,10 @@ export function createReceptionSection({ chatId, members = [], fieldOptions = {}
             field({ label: 'Bác sĩ thực hiện', input: inputs.doctorName })
         ),
         row(
+            field({ label: 'KTV đón khách (tính công tour)', input: inputs.ktvPrimary }),
+            field({ label: 'KTV đi cùng (chia 0.5)', input: inputs.ktvSecondary })
+        ),
+        row(
             field({ label: 'Tele', input: inputs.teleName }),
             field({ label: 'Giới tính', input: inputs.gender })
         ),
@@ -364,22 +380,33 @@ export function createReceptionSection({ chatId, members = [], fieldOptions = {}
         }
     };
 
+    if (currentKtvMember?.name) {
+        setSmartValue(inputs.ktvPrimary, currentKtvMember.name);
+    }
+
+    const fillIfEmpty = (ctrl, val) => {
+        if (!ctrl || !val) return;
+        if (String(ctrl.value || '').trim()) return;
+        setSmartValue(ctrl, val);
+    };
+
     const applyOcr = (f = {}) => {
-        setSmartValue(inputs.customerName, f.customer_name);
-        setSmartValue(inputs.phone, f.phone);
-        setSmartValue(inputs.cccd, f.cccd);
-        setSmartValue(inputs.dob, f.dob);
-        if (f.gender && ['Nữ', 'Nam', 'Khác'].includes(f.gender)) inputs.gender.value = f.gender;
-        setSmartValue(inputs.address, f.address);
-        setSmartValue(inputs.occupation, f.occupation);
-        setSmartValue(inputs.consultant, f.consultant);
-        setSmartValue(inputs.teleName, f.tele_name);
-        setSmartValue(inputs.funnel, f.funnel);
-        setSmartValue(inputs.doctorName, f.doctor_name);
-        setSmartValue(inputs.condition, f.customer_condition);
-        setSmartValue(inputs.service, f.service);
-        setSmartValue(inputs.note, f.sales_note);
-        if (f.phone) runPhoneLookup(f.phone);
+        fillIfEmpty(inputs.customerName, f.customer_name);
+        fillIfEmpty(inputs.phone, f.phone);
+        fillIfEmpty(inputs.cccd, f.cccd);
+        fillIfEmpty(inputs.dob, f.dob);
+        if (f.gender && ['Nữ', 'Nam', 'Khác'].includes(f.gender) && !inputs.gender.value) inputs.gender.value = f.gender;
+        fillIfEmpty(inputs.address, f.address);
+        fillIfEmpty(inputs.occupation, f.occupation);
+        fillIfEmpty(inputs.consultant, f.consultant);
+        fillIfEmpty(inputs.teleName, f.tele_name);
+        fillIfEmpty(inputs.funnel, f.funnel);
+        fillIfEmpty(inputs.doctorName, f.doctor_name);
+        fillIfEmpty(inputs.condition, f.customer_condition);
+        fillIfEmpty(inputs.service, f.service);
+        fillIfEmpty(inputs.note, f.sales_note);
+        if (f.phone && !String(inputs.phone.value || '').trim()) runPhoneLookup(f.phone);
+        else if (inputs.phone.value) runPhoneLookup(inputs.phone.value);
     };
 
     return {
@@ -399,6 +426,7 @@ export function createReceptionSection({ chatId, members = [], fieldOptions = {}
             tele_name: inputs.teleName.value.trim(),
             funnel: inputs.funnel.value.trim(),
             doctor_name: inputs.doctorName.value.trim(),
+            ktv_names: mergeUnique([inputs.ktvPrimary.value.trim(), inputs.ktvSecondary.value.trim()]),
             customer_condition: inputs.condition.value.trim(),
             service: inputs.service.value.trim(),
             sales_note: inputs.note.value.trim()

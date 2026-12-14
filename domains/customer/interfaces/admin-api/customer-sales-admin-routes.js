@@ -19,6 +19,7 @@ import {
     extractSpreadsheetId,
     parsePaymentBreakdown,
     parseRevenueSplits,
+    computeNetRevenueAfterVat,
     resolveTourType
 } from '../../domain/sales-rules.js';
 
@@ -29,7 +30,7 @@ function normalizeRecordPayload(body) {
     const customerType = String(body.customer_type || 'NEW').toUpperCase() === 'OLD' ? 'OLD' : 'NEW';
     const tourType = resolveTourType(body.tour_type, customerType);
     const paymentBreakdown = parsePaymentBreakdown(body.payment_breakdown, paidAmount);
-    const revenueSplits = parseRevenueSplits(body.revenue_splits, body.consultant, paidAmount);
+    const revenueSplits = parseRevenueSplits(body.revenue_splits, body.consultant, computeNetRevenueAfterVat(paidAmount, paymentBreakdown));
 
     return {
         groupId: body.group_id,
@@ -62,7 +63,7 @@ function normalizeRecordPayload(body) {
     };
 }
 
-export function registerCustomerSalesAdminRoutes({ app, formRepository, staffRepository, reviewCustomerSales }) {
+export function registerCustomerSalesAdminRoutes({ app, formRepository, staffRepository, reviewCustomerSales, salesSheet = null, refreshLiveSales = null }) {
     app.get('/api/admin/sales-forms/groups', async (req, res) => {
         try {
             const groups = await formRepository.listTelegramGroups();
@@ -341,6 +342,17 @@ export function registerCustomerSalesAdminRoutes({ app, formRepository, staffRep
         try {
             const deleted = await formRepository.deleteSalesRecord(req.params.id);
             if (!deleted) return res.status(404).json({ success: false, message: 'Không tìm thấy hồ sơ.' });
+            // Xóa dòng trên Google Sheet DT TỰ ĐỘNG (BOT) & cập nhật lại bảng tổng hợp để trừ doanh số ngay lập tức
+            if (deleted.sales_sheet_id && deleted.sales_sheet_row_number && salesSheet?.clearSyncedRow) {
+                await salesSheet.clearSyncedRow(deleted.sales_sheet_id, deleted.sales_sheet_row_number, deleted).catch(err => {
+                    console.error('[Admin Delete ClearSheet Error]:', err?.message || err);
+                });
+            }
+            if (deleted.sales_sheet_id && typeof refreshLiveSales === 'function') {
+                refreshLiveSales(deleted.sales_sheet_id).catch(err => {
+                    console.error('[Admin Delete RefreshLiveSales Error]:', err?.message || err);
+                });
+            }
             res.json({ success: true });
         } catch (err) {
             res.status(500).json({ success: false, message: err.message });

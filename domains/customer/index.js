@@ -40,6 +40,7 @@ import { registerRecoveryCommand } from './interfaces/telegram/register-recovery
 import { registerCustomerDailySummary } from './interfaces/cron/register-daily-summary.js';
 import { registerGroupRemindersCron } from './interfaces/cron/register-group-reminders-cron.js';
 import { registerSalesRealtimeSyncCron } from './interfaces/cron/register-sales-realtime-sync-cron.js';
+import { createTourReportRepository, createTourSheetSync } from '../scheduling/index.js';
 
 export function registerCustomerModule({
     botApp,
@@ -91,12 +92,19 @@ export function registerCustomerModule({
         botApp.locals = botApp.locals || {};
         botApp.locals.reviewCustomerSales = reviewCustomerSales;
         botApp.locals.salesSheet = salesSheet;
+        botApp.locals.drive = drive;
+        botApp.locals.notifier = notifier;
+        botApp.locals.uploadCustomerMedia = uploadCustomerMedia;
+        botApp.locals.refreshLiveSales = (sheetId) => refreshLiveSales(pool, getDocById, sheetId);
         botApp.locals.bot = bot;
     }
 
+    const tourRepository = createTourReportRepository({ pool });
+    const tourSheetSync = getDocById ? createTourSheetSync({ getDocById, pool, moment }) : null;
+
     registerCustomerRoutes({ botApp, authenticateTelegramMiniApp, uploadCustomerMedia, createCustomerRecord });
     registerHandoverReview({ botApp, bot, pool, authenticateTelegramMiniApp, salesSheet, salesRepository });
-    registerCustomerPipelineRoutes({ botApp, pool, bot, notifier, drive, salesRepository, salesSheet, uploadCustomerMedia, escapeHtml, authenticateTelegramMiniApp });
+    registerCustomerPipelineRoutes({ botApp, pool, bot, notifier, drive, salesRepository, salesSheet, tourRepository, tourSheetSync, uploadCustomerMedia, escapeHtml, authenticateTelegramMiniApp });
     registerCustomerMediaReply({ bot, getGroupRole, acceptTelegramMedia });
     registerCustomerSalesApproval({ bot, reviewCustomerSales, staffRepository, escapeHtml });
     registerSalesGroupButtons({ bot, pool, staffRepository, formRepository, salesRepository, salesSheet, reminderRepository, reconcileSheet, escapeHtml });
@@ -126,7 +134,14 @@ export function registerCustomerSalesAdminModule({ app, pool, getDocById }) {
     const salesSheet = getDocById ? createCustomerSalesSheet({ getDocById, pool }) : null;
     const reconcileSheet = getDocById ? createSalesReconcileSheet({ getDocById }) : null;
     const reviewCustomerSales = createReviewCustomerSales({ salesRepository, salesSheet });
-    registerCustomerSalesAdminRoutes({ app, formRepository, staffRepository, reviewCustomerSales });
+    registerCustomerSalesAdminRoutes({
+        app,
+        formRepository,
+        staffRepository,
+        reviewCustomerSales,
+        salesSheet,
+        refreshLiveSales: getDocById ? (sheetId) => refreshLiveSales(pool, getDocById, sheetId) : null
+    });
     registerGroupReminderAdminRoutes({ app, pool, reminderRepository, staffRepository, reconcileSheet });
     registerCrossAuditRoutes({ app, pool });
 }

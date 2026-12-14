@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
-import { CheckCircle2, FileSpreadsheet, Pencil, Plus, Settings2, Trash2, UserPlus, X, XCircle } from 'lucide-react';
+import { CheckCircle2, FileSpreadsheet, Pencil, Plus, Settings2, Split, Trash2, UserPlus, X, XCircle } from 'lucide-react';
 import SalesFormBuilderTab from './SalesFormBuilderTab.jsx';
 import GroupStaffQuickRegisterTab from './GroupStaffQuickRegisterTab.jsx';
 
@@ -60,7 +60,10 @@ export default function SalesApprovalManagement({ initialGroups = [], selectedTe
   const [filterGroupId, setFilterGroupId] = useState('');
   const [filterMonth, setFilterMonth] = useState(() => new Date(Date.now() + 7 * 3600 * 1000).toISOString().slice(0, 7));
   const [filterStatus, setFilterStatus] = useState('ALL');
+  const [filterStaff, setFilterStaff] = useState('');
   const [records, setRecords] = useState([]);
+  const [splitModalRecord, setSplitModalRecord] = useState(null);
+  const [splitRows, setSplitRows] = useState([{ name: '', amount: '' }]);
   const [canViewFullPhone, setCanViewFullPhone] = useState(false);
   const [exportingFull, setExportingFull] = useState(false);
   const [summary, setSummary] = useState({ total_revenue: 0, new_revenue: 0, old_revenue: 0, total_debt: 0, count: 0 });
@@ -281,6 +284,100 @@ export default function SalesApprovalManagement({ initialGroups = [], selectedTe
     }
   };
 
+  const normStaff = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/\s+/g, ' ').trim();
+
+  const getRecordSplits = r => {
+    if (Array.isArray(r.revenue_splits) && r.revenue_splits.length > 0) {
+      return r.revenue_splits
+        .map(s => ({ name: String(s?.name || '').trim(), amount: Number(s?.amount || 0), service: s?.service || '' }))
+        .filter(s => s.name && s.amount > 0);
+    }
+    const fallbackName = String(r.consultant || '').trim();
+    const fallbackAmt = Number(r.paid_amount || 0);
+    return fallbackName && fallbackAmt > 0 ? [{ name: fallbackName, amount: fallbackAmt, service: '' }] : [];
+  };
+
+  const staffOptions = useMemo(() => {
+    const map = new Map();
+    for (const r of records) {
+      for (const s of getRecordSplits(r)) {
+        const key = normStaff(s.name);
+        if (key && !map.has(key)) map.set(key, s.name);
+      }
+    }
+    return [...map.values()].sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [records]);
+
+  const visibleRecords = useMemo(() => {
+    if (!filterStaff) return records;
+    const target = normStaff(filterStaff);
+    return records.filter(r => getRecordSplits(r).some(s => normStaff(s.name) === target));
+  }, [records, filterStaff]);
+
+  const selectedStaffStats = useMemo(() => {
+    if (!filterStaff) return null;
+    const target = normStaff(filterStaff);
+    let totalShare = 0;
+    let approvedShare = 0;
+    let count = 0;
+    for (const r of visibleRecords) {
+      const share = getRecordSplits(r)
+        .filter(s => normStaff(s.name) === target)
+        .reduce((acc, s) => acc + s.amount, 0);
+      if (share > 0) {
+        count += 1;
+        totalShare += share;
+        if ((r.approval_status || 'PENDING') === 'APPROVED') approvedShare += share;
+      }
+    }
+    return { name: filterStaff, count, totalShare, approvedShare };
+  }, [visibleRecords, filterStaff]);
+
+  const openQuickSplit = r => {
+    const existing = getRecordSplits(r);
+    setSplitModalRecord(r);
+    setSplitRows(
+      existing.length > 0
+        ? existing.map(s => ({ name: s.name, amount: String(s.amount) }))
+        : [{ name: r.consultant || '', amount: String(Number(r.paid_amount || 0) || '') }]
+    );
+  };
+
+  const distributeSplitEvenly = () => {
+    if (!splitModalRecord) return;
+    const paid = Math.round(Number(splitModalRecord.paid_amount || 0));
+    const validCount = Math.max(1, splitRows.length);
+    const base = Math.floor(paid / validCount);
+    const rem = paid - base * validCount;
+    setSplitRows(prev => prev.map((row, idx) => ({ ...row, amount: String(base + (idx === 0 ? rem : 0)) })));
+  };
+
+  const handleSaveQuickSplit = async () => {
+    if (!splitModalRecord) return;
+    const cleaned = splitRows
+      .map(s => ({ name: String(s.name || '').trim(), amount: Math.round(Number(String(s.amount || '').replace(/[^\d.-]/g, '')) || 0) }))
+      .filter(s => s.name && s.amount > 0);
+    if (cleaned.length === 0) {
+      flash('Vui lòng nhập ít nhất 1 nhân sự và số tiền > 0.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await axios.put(
+        `${API_URL}/admin/sales-records/${splitModalRecord.id}`,
+        { revenue_splits: cleaned, consultant: cleaned[0].name },
+        getAuthConfig()
+      );
+      flash(`Đã lưu chia doanh số cho "${splitModalRecord.customer_name}" (${cleaned.length} nhân sự) & đồng bộ Sheet!`);
+      setSplitModalRecord(null);
+      await loadRecords();
+    } catch (err) {
+      flash(`Lỗi lưu chia DS: ${err.response?.data?.message || err.message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -377,6 +474,13 @@ export default function SalesApprovalManagement({ initialGroups = [], selectedTe
                   <option value="REJECTED">❌ Từ chối</option>
                 </select>
               </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-500">Lọc theo nhân viên</label>
+                <select value={filterStaff} onChange={e => setFilterStaff(e.target.value)} className="rounded-xl border border-indigo-300 bg-indigo-50/40 px-3 py-2 text-sm font-medium text-slate-800">
+                  <option value="">Tất cả nhân viên ({staffOptions.length})</option>
+                  {staffOptions.map(name => <option key={name} value={name}>{name}</option>)}
+                </select>
+              </div>
             </div>
             <button
               type="button"
@@ -395,6 +499,23 @@ export default function SalesApprovalManagement({ initialGroups = [], selectedTe
             <KpiCard label="Tổng công nợ" value={fmtVnd(summary.total_debt)} tone="amber" />
           </div>
 
+          {/* Thống kê riêng khi đang lọc 1 nhân viên */}
+          {selectedStaffStats && (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-indigo-200 bg-indigo-50 px-5 py-3.5 text-sm">
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="font-bold text-indigo-900">👤 {selectedStaffStats.name}</span>
+                <span className="text-indigo-700">Số phiếu tham gia: <b>{selectedStaffStats.count}</b></span>
+                <span className="text-indigo-700">Phần doanh số được chia (đã duyệt): <b className="text-base text-emerald-700">{fmtVnd(selectedStaffStats.approvedShare)}</b></span>
+                {selectedStaffStats.totalShare !== selectedStaffStats.approvedShare && (
+                  <span className="text-xs text-slate-600">(Tổng gồm chờ duyệt: {fmtVnd(selectedStaffStats.totalShare)})</span>
+                )}
+              </div>
+              <button type="button" onClick={() => setFilterStaff('')} className="rounded-lg border border-indigo-200 bg-white px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">
+                Bỏ lọc NV
+              </button>
+            </div>
+          )}
+
           {/* Bảng danh sách hồ sơ */}
           <div className="overflow-x-auto rounded-2xl border border-slate-200 bg-white shadow-sm">
             <table className="min-w-full divide-y divide-slate-200 text-left text-xs">
@@ -411,9 +532,9 @@ export default function SalesApprovalManagement({ initialGroups = [], selectedTe
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {records.length === 0 ? (
+                {visibleRecords.length === 0 ? (
                   <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-400">Chưa có báo cáo nào trong bộ lọc này.</td></tr>
-                ) : records.map(r => {
+                ) : visibleRecords.map(r => {
                   const status = r.approval_status || 'PENDING';
                   const splits = Array.isArray(r.revenue_splits) ? r.revenue_splits : [];
                   return (
@@ -461,6 +582,9 @@ export default function SalesApprovalManagement({ initialGroups = [], selectedTe
                               </button>
                             </>
                           )}
+                          <button type="button" onClick={() => openQuickSplit(r)} className="inline-flex items-center gap-1 rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100" title="Chia doanh số nhanh">
+                            <Split className="h-3.5 w-3.5" /> Chia DS
+                          </button>
                           <button type="button" onClick={() => openEditModal(r)} className="rounded-lg p-1.5 text-blue-600 hover:bg-blue-50" title="Sửa">
                             <Pencil className="h-4 w-4" />
                           </button>
@@ -477,6 +601,88 @@ export default function SalesApprovalManagement({ initialGroups = [], selectedTe
           </div>
         </div>
       )}
+
+      {/* Modal Chia Doanh Số nhanh */}
+      {splitModalRecord && (() => {
+        const paidTarget = Math.round(Number(splitModalRecord.paid_amount || 0));
+        const splitSum = splitRows.reduce((acc, s) => acc + Math.round(Number(String(s.amount || '').replace(/[^\d.-]/g, '')) || 0), 0);
+        const diff = paidTarget - splitSum;
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+            <div className="w-full max-w-lg overflow-hidden rounded-2xl bg-white shadow-2xl">
+              <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+                <div>
+                  <h3 className="flex items-center gap-2 text-base font-bold text-slate-900">
+                    <Split className="h-5 w-5 text-indigo-600" /> Chia doanh số — {splitModalRecord.customer_name}
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Thực thu: <b className="text-slate-900">{fmtVnd(paidTarget)}</b> · Ngày {String(splitModalRecord.record_date || '').slice(0, 10)}
+                  </p>
+                </div>
+                <button type="button" onClick={() => setSplitModalRecord(null)} className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <div className="space-y-3 p-5">
+                <datalist id="sales-staff-suggestions">
+                  {staffOptions.map(n => <option key={n} value={n} />)}
+                </datalist>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase text-slate-500">Danh sách nhân sự hưởng doanh số</span>
+                  <div className="flex gap-1.5">
+                    <button type="button" onClick={distributeSplitEvenly} className="rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 hover:bg-emerald-100">
+                      Chia đều
+                    </button>
+                    <button type="button" onClick={() => setSplitRows(prev => [...prev, { name: '', amount: '' }])} className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-100">
+                      + Thêm người
+                    </button>
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  {splitRows.map((row, idx) => (
+                    <div key={idx} className="flex items-center gap-2">
+                      <input
+                        list="sales-staff-suggestions"
+                        value={row.name}
+                        onChange={e => setSplitRows(prev => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))}
+                        placeholder="Tên nhân viên (chọn hoặc nhập)"
+                        className="flex-1 rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+                      />
+                      <input
+                        type="number"
+                        value={row.amount}
+                        onChange={e => setSplitRows(prev => prev.map((x, i) => (i === idx ? { ...x, amount: e.target.value } : x)))}
+                        placeholder="Số tiền (VNĐ)"
+                        className="w-36 rounded-xl border border-slate-300 px-3 py-2 text-right font-mono text-sm outline-none focus:border-indigo-500"
+                      />
+                      {splitRows.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setSplitRows(prev => prev.filter((_, i) => i !== idx))}
+                          className="rounded-lg p-2 text-rose-600 hover:bg-rose-50"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+                <div className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold ${diff === 0 ? 'border border-emerald-200 bg-emerald-50 text-emerald-800' : 'border border-amber-200 bg-amber-50 text-amber-800'}`}>
+                  Tổng chia: {fmtVnd(splitSum)} · {diff === 0 ? '✓ Khớp 100% thực thu' : (diff > 0 ? `⚠ Còn thiếu ${fmtVnd(diff)}` : `⚠ Vượt thực thu ${fmtVnd(Math.abs(diff))}`)}
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <button type="button" onClick={() => setSplitModalRecord(null)} className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50">
+                    Hủy
+                  </button>
+                  <button type="button" disabled={busy} onClick={handleSaveQuickSplit} className="rounded-xl bg-indigo-600 px-4 py-2 text-xs font-bold text-white shadow hover:bg-indigo-700 disabled:opacity-50">
+                    {busy ? 'Đang lưu…' : 'Lưu chia DS & Đồng bộ Sheet'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Modal Thêm / Sửa FORM BÁO CÁO XÉT DUYỆT */}
       {modalOpen && (

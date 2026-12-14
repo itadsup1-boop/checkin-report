@@ -199,11 +199,16 @@ export function createCustomerFormRepository({ pool }) {
     }
 
     async function deleteSalesRecord(recordId) {
-        const res = await pool.query(
-            'DELETE FROM public.customer_records WHERE id = $1 RETURNING id',
+        const cur = await pool.query(
+            `SELECT r.id, r.sales_sheet_row_number, r.customer_name, r.phone, tg.sales_sheet_id
+             FROM public.customer_records r
+             LEFT JOIN public.telegram_groups tg ON tg.id = r.group_id
+             WHERE r.id = $1 LIMIT 1`,
             [recordId]
         );
-        return res.rows[0] || null;
+        if (!cur.rows[0]) return null;
+        await pool.query('DELETE FROM public.customer_records WHERE id = $1', [recordId]);
+        return cur.rows[0];
     }
 
     return {

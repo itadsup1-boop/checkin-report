@@ -18,7 +18,29 @@ test('refresh every 20 minutes even with no missing sheet rows and skip overlapp
 });
 import assert from 'node:assert/strict';
 import { dailyRows, staffPlan } from '../infrastructure/google-sheet/live-sales-report.js';
-import { parseRevenueSplits } from '../domain/sales-rules.js';
+import { parseRevenueSplits, buildApprovalCardHtml } from '../domain/sales-rules.js';
+
+test('Phiếu VAT giữ nguyên tên khách và cả hai phần chia khi dựng tin và cộng theo ngày', () => {
+    const r = { day: 14, record_date: '2026-12-14', sales_sheet_row_number: 97, customer_name: 'Khách A',
+        consultant: 'Người nhập', paid_amount: 15000000, bill_amount: 15000000,
+        payment_breakdown: { vat_amount: 1500000 }, revenue_splits: JSON.stringify([
+            { name: 'Huệ', amount: 6750000 }, { name: 'Nguyên', amount: 6750000 }
+        ]) };
+    const card = buildApprovalCardHtml(r, { escapeHtml: s => String(s || '') });
+    assert.match(card, /Khách A/);
+    assert.match(card, /Huệ: 6,75tr/);
+    assert.match(card, /Nguyên: 6,75tr/);
+    assert.doesNotMatch(card, /Người nhập: 13,5tr/);
+    const plan = staffPlan(['Người nhập', 'Huệ TVV', 'Nguyên', 'Thảo Nguyên'], [r], 31);
+    assert.deepEqual([...plan.byRow.get(97)], [[1,6750000],[2,6750000]]);
+    assert.equal(plan.difference, 0);
+    const named = staffPlan(['Nguyên', 'Thảo Nguyên'], [{ ...r, revenue_splits: [
+        { name: 'Nguyên', amount: 6750000 }, { name: 'Thảo Nguyên', amount: 6750000 }
+    ] }], 31);
+    assert.equal(named.byRow.get(97).size, 2);
+    const old = buildApprovalCardHtml({ ...r, revenue_splits: [] }, { escapeHtml: s => String(s || '') });
+    assert.match(old, /Người nhập: 13,5tr/);
+});
 
 test('Giữ doanh số từng dịch vụ và cộng đủ phần của từng người, không cộng cho người nhập', () => {
     const revenue_splits = parseRevenueSplits([

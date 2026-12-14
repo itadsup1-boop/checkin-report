@@ -108,7 +108,7 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                 const botRole = groupRes.rows[0]?.bot_role;
                 const syncRouting = groupRes.rows[0]?.sync_routing || {};
                 const isReceptionGroup = String(syncRouting?.reception_group_id || '') === String(groupId);
-                const profileId = String(syncRouting?.profile_group_id || syncRouting?.handover_group_id || '');
+                const profileId = String(syncRouting?.profile_group_id || (syncRouting?.uk_workflow ? '' : syncRouting?.handover_group_id) || '');
                 const isProfileGroup = !isReceptionGroup
                     && profileId === String(groupId)
                     && String(syncRouting?.approval_group_id || '') !== String(groupId);
@@ -165,6 +165,15 @@ export function registerStartCommands({ bot, pool, requireGroupRole, timekeepHel
                 if (!botRole) {
                     await ctx.reply(
                         `⚠️ Nhóm chưa được phân quyền. Vui lòng liên hệ Admin để set quyền cho Bot trong nhóm này.`,
+                        { parse_mode: 'HTML' }
+                    );
+                } else if (botRole === 'page_intake') {
+                    await ctx.reply(
+                        `📥 <b>TEAM PAGE — ĐẨY SỐ TỰ ĐỘNG SANG TELE</b>\n\n` +
+                        `• Đẩy số mới (tự chống trùng + chia xoay vòng cho Tele ON ca + SLA 10p nhắc / 20p thu hồi):\n` +
+                        `  <code>/lead 0912345678 | Tên khách | US hoặc UK | Nguồn Page | Dịch vụ</code>\n` +
+                        `• Xem tỷ lệ chuyển đổi phễu tháng (Page → Hẹn → Đến → Chốt):\n` +
+                        `  <code>/pheu</code>`,
                         { parse_mode: 'HTML' }
                     );
                 } else if (botRole === 'timekeep') {

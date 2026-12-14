@@ -23,7 +23,7 @@ function resolveGroupMode(group) {
     const r = group.sync_routing || {};
     const tgId = String(group.telegram_group_id || '');
     if (String(r.reception_group_id || '') === tgId) return 'reception';
-    const profileId = String(r.profile_group_id || r.handover_group_id || '');
+    const profileId = String(r.profile_group_id || (r.uk_workflow ? '' : r.handover_group_id) || '');
     if (profileId === tgId && String(r.approval_group_id || '') !== tgId) return 'profile';
     if (String(r.handover_group_id || '') === tgId && String(r.approval_group_id || '') !== tgId) return 'handover';
     return 'approval';
@@ -53,36 +53,62 @@ function topCounts(records, getter, limit = 5) {
         .map(([k, v]) => `${k}: ${v}`);
 }
 
+function deduplicateCustomerVisits(records) {
+    const map = new Map();
+    for (const r of records) {
+        const dateKey = r.record_date instanceof Date
+            ? r.record_date.toISOString().slice(0, 10)
+            : String(r.record_date || '').slice(0, 10);
+        const digits = String(r.phone || '').replace(/\D/g, '');
+        const idPart = digits.length >= 5
+            ? `p:${digits.slice(-5)}`
+            : (String(r.customer_name || '').toLowerCase().replace(/\s+/g, ' ').trim() || `id:${r.id}`);
+        const key = `${dateKey}|${idPart}`;
+        const prev = map.get(key);
+        if (!prev) {
+            map.set(key, r);
+        } else {
+            const score = x => (Number(x.paid_amount || 0) > 0 ? 4 : 0)
+                + (String(x.approval_status || '').toUpperCase() === 'APPROVED' ? 2 : 0)
+                + (x.drive_folder_link ? 1 : 0);
+            if (score(r) >= score(prev)) map.set(key, r);
+        }
+    }
+    return [...map.values()];
+}
+
 function aggregateByMode(mode, records) {
-    const active = records.filter(r => String(r.workflow_stage || '').toUpperCase() !== 'BONG' && String(r.approval_status || '').toUpperCase() !== 'REJECTED');
-    const bong = records.filter(r => String(r.workflow_stage || '').toUpperCase() === 'BONG');
-    const newCount = active.filter(r => String(r.customer_type || 'NEW').toUpperCase() !== 'OLD').length;
-    const oldCount = active.filter(r => String(r.customer_type || '').toUpperCase() === 'OLD').length;
+    const notDeleted = records.filter(r => String(r.workflow_stage || '').toUpperCase() !== 'DELETED');
+    const active = notDeleted.filter(r => String(r.workflow_stage || '').toUpperCase() !== 'BONG' && String(r.approval_status || '').toUpperCase() !== 'REJECTED');
+    const bong = deduplicateCustomerVisits(notDeleted.filter(r => String(r.workflow_stage || '').toUpperCase() === 'BONG'));
+    const uniqueActive = deduplicateCustomerVisits(active);
+    const newCount = uniqueActive.filter(r => String(r.customer_type || 'NEW').toUpperCase() !== 'OLD' && String(r.tour_type || '').toUpperCase() !== 'KC').length;
+    const oldCount = uniqueActive.length - newCount;
 
     if (mode === 'reception') {
-        const sources = topCounts(active, r => r.funnel, 4);
+        const sources = topCounts(uniqueActive, r => r.funnel, 4);
         return [
-            `Tổng tiếp nhận: <b>${active.length}</b> (Mới: ${newCount} | Cũ: ${oldCount})`,
+            `Tổng tiếp nhận: <b>${uniqueActive.length}</b> (Mới: ${newCount} | Cũ: ${oldCount})`,
             `Khách bong: ${bong.length}`,
             ...(sources.length ? [`Nguồn khách: ${sources.join(' · ')}`] : [])
         ];
     }
 
     if (mode === 'handover') {
-        const byTv = topCounts(active, r => r.consultant, 5);
+        const byTv = topCounts(uniqueActive, r => r.consultant, 5);
         return [
-            `Tổng bàn giao: <b>${active.length}</b> (Mới: ${newCount} | Cũ: ${oldCount})`,
+            `Tổng bàn giao: <b>${uniqueActive.length}</b> (Mới: ${newCount} | Cũ: ${oldCount})`,
             `Khách bong: ${bong.length}`,
             ...(byTv.length ? [`Theo TV: ${byTv.join(' · ')}`] : [])
         ];
     }
 
     if (mode === 'profile') {
-        const hasMedia = active.filter(r => r.drive_folder_link || (Array.isArray(r.media_urls) && r.media_urls.length > 0)).length;
-        const missingMedia = Math.max(0, active.length - hasMedia);
-        const byDoc = topCounts(active, r => r.doctor_name, 4);
+        const hasMedia = uniqueActive.filter(r => r.drive_folder_link || (Array.isArray(r.media_urls) && r.media_urls.length > 0)).length;
+        const missingMedia = Math.max(0, uniqueActive.length - hasMedia);
+        const byDoc = topCounts(uniqueActive, r => r.doctor_name, 4);
         return [
-            `Tổng hồ sơ KH: <b>${active.length}</b> (Mới: ${newCount} | Cũ: ${oldCount})`,
+            `Tổng hồ sơ KH: <b>${uniqueActive.length}</b> (Mới: ${newCount} | Cũ: ${oldCount})`,
             `Ảnh/Video: Đủ ${hasMedia} | Thiếu ${missingMedia} | Khách bong: ${bong.length}`,
             ...(byDoc.length ? [`Theo Bác sĩ: ${byDoc.join(' · ')}`] : [])
         ];

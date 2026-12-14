@@ -65,6 +65,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
     // Serve Web Admin React App & Mini App
     const webAdminDistPath = path.join(baseDir, '../web-admin/dist');
     botApp.use(express.static(webAdminDistPath));
+    botApp.use('/dialer', express.static(path.join(baseDir, 'public', 'dialer')));
     
     // ---------------------------------------------------------------------------
     // Chống cache cho Mini App xuất kho (nạp code dạng ES module).
@@ -215,15 +216,17 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                     [chatId]
                 ),
                 pool.query(
-                    `SELECT DISTINCT ON (LOWER(TRIM(name))) name, position
+                    `SELECT DISTINCT ON (LOWER(TRIM(name))) name, position, telegram_id
                      FROM (
                        SELECT COALESCE(NULLIF(r.display_name, ''), NULLIF(r.full_name, '')) AS name,
                               COALESCE(NULLIF(r.position, ''), 'Nhân viên') AS position,
+                              r.telegram_id::text AS telegram_id,
                               CASE WHEN r.telegram_group_id = $1 THEN 1 ELSE 2 END AS prio
                        FROM public.group_sales_member_roles r
                        WHERE r.telegram_group_id = ANY($2::text[]) AND COALESCE(r.role, 'PENDING') NOT IN ('BLOCKED', 'REMOVED')
                        UNION ALL
                        SELECT e.full_name AS name, COALESCE(NULLIF(e.position, ''), NULLIF(e.role, ''), 'Nhân viên') AS position,
+                              e.telegram_id::text AS telegram_id,
                               CASE WHEN e.telegram_group_id = $1 THEN 3 ELSE 4 END AS prio
                        FROM public.employees e
                        WHERE COALESCE(e.is_active, true) = true
@@ -232,7 +235,8 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                            OR e.group_id IN (SELECT id FROM public.telegram_groups WHERE telegram_group_id = ANY($2::text[]))
                          )
                        UNION ALL
-                       SELECT e.full_name AS name, COALESCE(NULLIF(e.position, ''), NULLIF(e.role, ''), 'Nhân viên') AS position, 5 AS prio
+                       SELECT e.full_name AS name, COALESCE(NULLIF(e.position, ''), NULLIF(e.role, ''), 'Nhân viên') AS position,
+                              e.telegram_id::text AS telegram_id, 5 AS prio
                        FROM public.employee_group_memberships m
                        JOIN public.employees e ON e.id = m.employee_id
                        WHERE m.telegram_group_id = ANY($2::text[]) AND COALESCE(e.is_active, true) = true AND m.status = 'ACTIVE'
@@ -245,7 +249,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
             const isReceptionGroup = String(syncRouting?.reception_group_id || '') === chatId;
             const isHandoverGroup = !isReceptionGroup
                 && String(syncRouting?.handover_group_id || '') === chatId;
-            const profileId = String(syncRouting?.profile_group_id || syncRouting?.handover_group_id || '');
+            const profileId = String(syncRouting?.profile_group_id || (syncRouting?.uk_workflow ? '' : syncRouting?.handover_group_id) || '');
             const isProfileGroup = !isReceptionGroup
                 && profileId === chatId
                 && String(syncRouting?.approval_group_id || '') !== chatId;
@@ -364,9 +368,17 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
         }
     });
 
-    botApp.post('/api/customer/request-edit/:id', authenticateTelegramMiniApp, async (req, res) => {
+    const maybeUploadEditMedia = (req, res, next) => {
+        if (req.is('multipart/form-data') && botApp.locals?.uploadCustomerMedia) {
+            return botApp.locals.uploadCustomerMedia.array('media_files', 20)(req, res, next);
+        }
+        return next();
+    };
+    botApp.post('/api/customer/request-edit/:id', maybeUploadEditMedia, authenticateTelegramMiniApp, async (req, res) => {
+        const uploadedEditFiles = Array.isArray(req.files) ? req.files : [];
         try {
             if (await checkHandoverChat(pool, req.query.chat_id || req.body.chat_id)) {
+                for (const f of uploadedEditFiles) { try { fs.unlinkSync(f.path); } catch {} }
                 return res.status(409).json({ success: false, message: 'Mở lại Sửa / Xóa bàn giao để gửi duyệt tại nhóm bàn giao.' });
             }
             const recordId = req.params.id;
@@ -429,6 +441,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                 tour_type: body.tour_type || cur.tour_type,
                 customer_name: body.customer_name || cur.customer_name,
                 phone: cleanBodyPhone || cur.phone,
+                consultant: String(body.consultant || '').trim() || cur.consultant,
                 service: body.service || cur.service,
                 funnel: body.funnel ?? cur.funnel,
                 doctor_name: body.doctor_name ?? cur.doctor_name,
@@ -446,6 +459,47 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
             };
 
             const { changes } = buildCustomerEditDiff(cur, payload);
+
+            // Bổ sung ảnh/video mới khi sửa xét duyệt (upload Drive + nối vào media_urls + gửi album sang nhóm)
+            let addedMediaCount = 0;
+            if (uploadedEditFiles.length > 0) {
+                const drive = botApp.locals?.drive;
+                const notifier = botApp.locals?.notifier;
+                const existingUrls = Array.isArray(cur.media_urls) ? [...cur.media_urls] : [];
+                let driveFolderLink = cur.drive_folder_link || null;
+                if (drive?.folderForCustomer && drive?.upload) {
+                    try {
+                        const folder = await drive.folderForCustomer(cur.customer_drive_folder_id, payload.phone || cur.phone, { groupName: cur.group_name });
+                        if (folder?.webViewLink && !driveFolderLink) driveFolderLink = folder.webViewLink;
+                        for (const file of uploadedEditFiles) {
+                            const buf = fs.readFileSync(file.path);
+                            const up = await drive.upload(buf, file.originalname || `edit_${Date.now()}.jpg`, file.mimetype || 'image/jpeg', folder?.id);
+                            if (up?.webViewLink) existingUrls.push(up.webViewLink);
+                            addedMediaCount += 1;
+                        }
+                        await pool.query(
+                            `UPDATE public.customer_records
+                             SET drive_folder_link = COALESCE(NULLIF($2, ''), drive_folder_link),
+                                 media_urls = $3::jsonb
+                             WHERE id = $1`,
+                            [recordId, driveFolderLink || '', JSON.stringify(existingUrls)]
+                        );
+                    } catch (upErr) {
+                        console.error('[Customer Edit Media Upload Error]:', upErr?.message || upErr);
+                    }
+                }
+                if (notifier?.sendAlbum && targetGroupId) {
+                    await notifier.sendAlbum(
+                        targetGroupId,
+                        uploadedEditFiles,
+                        `📸 <b>Bổ sung ${uploadedEditFiles.length} ảnh khi sửa xét duyệt:</b> ${payload.customer_name || cur.customer_name}`
+                    ).catch(() => {});
+                }
+                for (const f of uploadedEditFiles) { try { fs.unlinkSync(f.path); } catch {} }
+                if (addedMediaCount > 0) {
+                    changes.push({ field: 'media_urls', label: 'Ảnh bổ sung', before: `${(cur.media_urls || []).length} ảnh`, after: `+${addedMediaCount} ảnh mới` });
+                }
+            }
             await pool.query(
                 `INSERT INTO public.customer_record_edit_logs
                     (record_id, telegram_group_id, editor_telegram_id, editor_name, changes, before_snapshot, after_snapshot)
@@ -458,6 +512,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                     JSON.stringify(changes),
                     JSON.stringify({
                         customer_name: cur.customer_name,
+                        consultant: cur.consultant,
                         service: cur.service,
                         doctor_name: cur.doctor_name,
                         nurse_ktv: cur.nurse_ktv || cur.operator,
@@ -739,6 +794,11 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                     console.error('[Customer Delete Sheet Clear Error]:', sheetErr?.message || sheetErr);
                 }
             }
+            if (sheetIdToClear && botApp.locals?.refreshLiveSales) {
+                botApp.locals.refreshLiveSales(sheetIdToClear).catch(err => {
+                    console.error('[Customer Delete RefreshLiveSales Error]:', err?.message || err);
+                });
+            }
 
             const deleteChange = [{
                 field: 'DELETE',
@@ -758,6 +818,7 @@ export function configureBotHttp({ botApp, pool, cors, baseDir, authenticateTele
                     JSON.stringify(deleteChange),
                     JSON.stringify({
                         customer_name: cur.customer_name,
+                        consultant: cur.consultant,
                         service: cur.service,
                         bill_amount: Number(cur.bill_amount) || 0,
                         paid_amount: Number(cur.paid_amount) || 0,

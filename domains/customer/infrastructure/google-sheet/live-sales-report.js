@@ -1,4 +1,4 @@
-import { readApprovedSales, withReportLock } from '../postgres/live-sales-report.js';
+import { listActiveSalesSheetIds, readApprovedSales, withReportLock } from '../postgres/live-sales-report.js';
 import { normalizeStaffName, staffPlan, parsePaymentBreakdown, resolveTourType } from '../../domain/sales-rules.js';
 export { staffPlan };
 import { BOT_DETAIL_SHEET_TITLE, STAFF_START_COL, colIndexToLetter as letter } from './sales-sheet-template.js';
@@ -11,38 +11,70 @@ export function dailyRows(records, period) {
     const days = new Date(Date.UTC(year, month, 0)).getUTCDate();
     const result = Array.from({ length: days }, () => Array(13).fill(0));
     const seen = new Set();
+    // Đếm đầu khách duy nhất theo SĐT (5 số cuối) hoặc tên khách mỗi ngày — không đếm theo số phiếu nhân viên báo cáo
+    const dailyCustomers = Array.from({ length: days }, () => new Map());
     for (const r of records) {
         if (seen.has(r.id)) continue;
         seen.add(r.id);
-        const paid = Number(r.paid_amount);
-        const pb = parsePaymentBreakdown(r.payment_breakdown, paid);
-        const tour = resolveTourType(r.tour_type, r.customer_type);
-        const values = [
+        const rawPaid = Number(r.paid_amount);
+        const pb = parsePaymentBreakdown(r.payment_breakdown, rawPaid);
+        const paid = Math.max(0, rawPaid - (pb.vat_amount || 0));
+        const tour = r.is_returning_by_phone
+            ? 'KC'
+            : resolveTourType(r.tour_type, r.customer_type);
+        const moneyValues = [
             Number(r.bill_amount), paid, tour === 'KM' ? paid : 0, tour === 'KC' ? paid : 0,
             Number(r.debt_amount), pb.cash, pb.transfer_personal, pb.transfer_company, pb.card,
-            pb.installment - pb.installment_fee, Number(tour === 'KM'), Number(tour === 'KC'), Number(tour === 'FAIL')
+            pb.installment - pb.installment_fee
         ];
-        values.forEach((v, i) => {
+        moneyValues.forEach((v, i) => {
             if (!Number.isFinite(v)) throw Error('Số tiền không hợp lệ');
             result[r.day - 1][i] += v;
         });
+
+        const digits = String(r.phone || '').replace(/\D/g, '');
+        const custKey = digits.length >= 5
+            ? `p:${digits.slice(-5)}`
+            : (String(r.customer_name || '').toLowerCase().replace(/\s+/g, ' ').trim() || `id:${r.id}`);
+        const dayMap = dailyCustomers[r.day - 1];
+        const prevTour = dayMap.get(custKey);
+        if (!prevTour || (prevTour !== 'KC' && tour === 'KC')) {
+            dayMap.set(custKey, tour);
+        }
     }
+    dailyCustomers.forEach((dayMap, dayIdx) => {
+        for (const tour of dayMap.values()) {
+            if (tour === 'KM') result[dayIdx][10] += 1;
+            else if (tour === 'KC') result[dayIdx][11] += 1;
+            else if (tour === 'FAIL') result[dayIdx][12] += 1;
+        }
+    });
     return result;
 }
 
 export async function refreshLiveSales(pool, getDocById, requestedId) {
     const period = new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 7);
-    const { id } = await readApprovedSales(pool, period);
-    if (requestedId && id !== requestedId) return;
-    if (!id) throw Error('Chưa liên kết bảng doanh thu Meditech');
-    return withReportLock(pool, id, period, records => updateReports(getDocById, id, records, period));
+    const sheetIds = requestedId ? [requestedId] : await listActiveSalesSheetIds(pool);
+    if (!sheetIds.length) return [];
+    const results = [];
+    for (const id of sheetIds) {
+        try {
+            const res = await withReportLock(pool, id, period, records => updateReports(getDocById, id, records, period));
+            results.push({ id, ok: true, res });
+        } catch (err) {
+            console.error(`[Sales summary] Lỗi cập nhật sheet ${id}:`, err?.message || err);
+            if (requestedId) throw err;
+            results.push({ id, ok: false, error: err?.message || String(err) });
+        }
+    }
+    return results;
 }
 
 async function updateReports(getDocById, id, records, period) {
     const doc = await getDocById(id);
     await doc.loadInfo();
     const sheet = doc.sheetsByTitle[liveTitle];
-    if (!sheet || sheet.sheetId !== 102428063) throw Error('Không đúng tab tổng hợp Meditech');
+    if (!sheet) throw Error('Không tìm thấy tab tổng hợp: ' + liveTitle);
     const rows = dailyRows(records, period);
     const last = rows.length + 44;
     await sheet.loadCells('A1:O' + last);
@@ -84,9 +116,10 @@ async function updateReports(getDocById, id, records, period) {
     const values = await sheet.getCellsInRange('A5:N44', { valueRenderOption: 'UNFORMATTED_VALUE' });
     const totals = rows.reduce((a, row) => a.map((v, i) => v + row[i]), Array(13).fill(0));
     const matches = (a, b) => typeof a === 'number' && Math.abs(a - b) < 0.01;
+    const uniqueHeadCount = totals[10] + totals[11] + totals[12];
     if (!totals.every((v,i) => matches(values?.[39]?.[i+1], v)) ||
         ![1,0,2,3,4].every((j,i) => matches(values?.[0]?.[i], totals[j])) ||
-        !matches(values?.[3]?.[3], records.length) ||
+        !matches(values?.[3]?.[3], uniqueHeadCount) ||
         !matches(values?.[7]?.[5], totals.slice(5,10).reduce((a,b) => a+b,0))) {
         throw Error('Tổng tháng trên Sheet không khớp phiếu đã duyệt');
     }
@@ -104,7 +137,7 @@ async function updateReports(getDocById, id, records, period) {
 async function refreshStaff(doc, records, days, month) {
     const detail = doc.sheetsByTitle[BOT_DETAIL_SHEET_TITLE];
     const staff = doc.sheetsByTitle[BOT_STAFF_SHEET_TITLE];
-    if (detail?.sheetId !== 861594257 || staff?.sheetId !== 1389119186) throw Error('Sai tab nhân viên Meditech');
+    if (!detail || !staff) throw Error('Thiếu tab chi tiết hoặc tab nhân viên');
     const start = STAFF_START_COL;
     const end = days + 5;
     const last = Math.max(5, ...records.map(r => Number(r.sales_sheet_row_number)));

@@ -15,13 +15,34 @@ export function createCustomerDrive({ getOrCreateCustomerFolder, uploadToDrive, 
     const resolveParent = groupFolderId =>
         groupFolderId || defaultParentFolderId || FALLBACK_PARENT_FOLDER_ID;
 
-    async function folderForCustomer(groupFolderId, phone) {
-        return getOrCreateCustomerFolder(resolveParent(groupFolderId), cleanPhoneForFolder(phone));
+    function inferBranchLabel(groupName = '') {
+        const up = String(groupName || '').toUpperCase();
+        if (/\bUK\b/.test(up)) return 'UK';
+        if (/MEDITECH|\bMEDI\b|\bMDT\b|\bUS\b/.test(up)) return 'MEDITECH';
+        return '';
+    }
+
+    /**
+     * Tự động phân cấp thư mục Drive sạch sẽ:
+     *   Root -> [Cơ sở: MEDITECH / UK] -> [YYYY-MM] -> [SĐT_đã_làm_sạch]
+     * Tương thích ngược nếu gọi với (groupFolderId, phone).
+     */
+    async function folderForCustomer(groupFolderId, phone, options = {}) {
+        let parentId = resolveParent(groupFolderId);
+        const branch = options.branchName || inferBranchLabel(options.groupName);
+        if (branch) {
+            const branchFolder = await getOrCreateCustomerFolder(parentId, branch);
+            if (branchFolder?.id) parentId = branchFolder.id;
+            const period = options.period || new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 7);
+            const monthFolder = await getOrCreateCustomerFolder(parentId, period);
+            if (monthFolder?.id) parentId = monthFolder.id;
+        }
+        return getOrCreateCustomerFolder(parentId, cleanPhoneForFolder(phone));
     }
 
     async function upload(buffer, fileName, mimeType, folderId) {
         return uploadToDrive(buffer, fileName, mimeType, folderId);
     }
 
-    return { folderForCustomer, upload };
+    return { folderForCustomer, upload, inferBranchLabel };
 }

@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { maskCustomerPhone, isMaskedPhone } from '../../../../packages/shared/mask-phone.js';
-import { parsePaymentBreakdown, parseRevenueSplits, resolveTourType } from '../../domain/sales-rules.js';
+import { computeNetRevenueAfterVat, parsePaymentBreakdown, parseRevenueSplits, resolveTourType } from '../../domain/sales-rules.js';
 import { buildCustomerEditDiff } from '../../domain/edit-diff-rules.js';
 import { createHandoverRepository, handoverFields } from '../../infrastructure/postgres/handover-repository.js';
 
@@ -20,7 +20,7 @@ function editFields(cur, body) {
     fields.paid_amount = Number(body.paid_amount);
     fields.debt_amount = Math.max(0, fields.bill_amount - fields.paid_amount);
     fields.payment_breakdown = parsePaymentBreakdown(body.payment_breakdown, fields.paid_amount);
-    fields.revenue_splits = parseRevenueSplits(body.revenue_splits, fields.consultant, fields.paid_amount);
+    fields.revenue_splits = parseRevenueSplits(body.revenue_splits ?? cur.revenue_splits, fields.consultant, computeNetRevenueAfterVat(fields.paid_amount, fields.payment_breakdown));
     if (body.custom_fields) fields.custom_fields = { ...cur.custom_fields, ...JSON.parse(body.custom_fields) };
     return fields;
 }

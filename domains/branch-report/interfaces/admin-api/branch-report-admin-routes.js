@@ -51,6 +51,24 @@ export function registerBranchReportAdminRoutes({
         }
     });
 
+    // 1b. Tự động tổng hợp số liệu đón khách & doanh số đã duyệt từ Xét duyệt để đối soát với BCDS
+    app.get('/api/admin/branch-report/auto-sales', async (req, res) => {
+        try {
+            const telegramGroupId = String(req.query.telegram_group_id || '').trim();
+            const reportDate = String(req.query.date || getTodayDateVN()).trim();
+            if (!telegramGroupId) return res.status(400).json({ error: 'Thiếu telegram_group_id' });
+            const auth = await getAuth(req);
+            if (!canAccessGroup(auth, telegramGroupId)) {
+                return res.status(403).json({ error: 'Bạn không có quyền truy cập nhóm này' });
+            }
+            const data = await repository.aggregateApprovedSalesForBranch({ telegramGroupId, reportDate });
+            return res.json({ ok: true, date: reportDate, ...data });
+        } catch (err) {
+            console.error('[BranchReport Admin] GET auto-sales error:', err);
+            return res.status(500).json({ error: err.message });
+        }
+    });
+
     // 2. Lấy cấu hình form + giờ nhắc/chốt của 1 nhóm
     app.get('/api/admin/branch-report/config', async (req, res) => {
         try {

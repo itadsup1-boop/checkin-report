@@ -19,6 +19,7 @@ import {
 import {
     APPROVAL_STATUS,
     buildApprovalCardHtml,
+    computeNetRevenueAfterVat,
     parsePaymentBreakdown,
     parseRevenueSplits,
     resolveTourType
@@ -73,7 +74,7 @@ export function createCustomerRecordUseCase({
         const debtVal = parseFloat(form.debt_amount) || 0;
         const tourType = resolveTourType(form.tour_type, form.customer_type);
         const paymentBreakdown = parsePaymentBreakdown(form.payment_breakdown, paidVal);
-        const revenueSplits = parseRevenueSplits(form.revenue_splits, form.consultant, paidVal);
+        const revenueSplits = parseRevenueSplits(form.revenue_splits, form.consultant, computeNetRevenueAfterVat(paidVal, paymentBreakdown));
         const recordDate = moment().utcOffset(7).format('YYYY-MM-DD');
 
         let customFields = {};

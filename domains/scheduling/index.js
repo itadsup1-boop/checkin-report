@@ -254,3 +254,10 @@ export {
     parseAppointmentReplyReference,
     normalizeAppointmentIdentityText
 } from './domain/appointment-messages.js';
+
+export {
+    calculateTourCredit,
+    buildTourReportNotice
+} from './domain/tour-report-parser.js';
+
+export { createTourReportRepository, createTourSheetSync };

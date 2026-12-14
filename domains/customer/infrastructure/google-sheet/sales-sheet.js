@@ -14,6 +14,8 @@ import {
     normalizeStaffName,
     parsePaymentBreakdown,
     parseRevenueSplits,
+    computeNetRevenueAfterVat,
+    extractCoreStaffName,
     resolveTourType
 } from '../../domain/sales-rules.js';
 import {
@@ -71,7 +73,7 @@ export function createCustomerSalesSheet({ getDocById, pool }) {
             const splits = parseRevenueSplits(
                 record.revenue_splits ?? record.revenueSplits,
                 record.consultant,
-                record.paid_amount ?? record.paidAmount
+                computeNetRevenueAfterVat(record.paid_amount ?? record.paidAmount, record.payment_breakdown ?? record.paymentBreakdown)
             );
             const pb = parsePaymentBreakdown(
                 record.payment_breakdown ?? record.paymentBreakdown,
@@ -95,16 +97,16 @@ export function createCustomerSalesSheet({ getDocById, pool }) {
                 }
             }
 
-            // Khớp cột nhân sự thông minh: khớp chính xác trước, nếu không thì khớp tiền tố ("hue" -> "hue tvv")
+            // Không ghép hai người chỉ vì trùng một phần họ tên.
             const findStaffCol = (key) => {
                 if (staffColMap.has(key)) return staffColMap.get(key);
-                const matches = [];
+                const matches = new Set();
                 for (const [colKey, colIdx] of staffColMap.entries()) {
-                    if (colKey.startsWith(`${key} `) || key.startsWith(`${colKey} `)) {
-                        matches.push(colIdx);
+                    if (extractCoreStaffName(colKey) === extractCoreStaffName(key)) {
+                        matches.add(colIdx);
                     }
                 }
-                return matches.length === 1 ? matches[0] : undefined;
+                return matches.size === 1 ? [...matches][0] : undefined;
             };
 
             // Nếu có nhân sự chia DS chưa có cột, tự mở thêm cột mới ở cuối bảng nhân sự

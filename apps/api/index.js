@@ -26,6 +26,7 @@ import { registerTelesaleAdminModule } from '../../domains/telesale/index.js';
 import { registerBranchReportAdminModule } from '../../domains/branch-report/index.js';
 import { registerCustomerSalesAdminModule } from '../../domains/customer/index.js';
 import { registerTaskManagementWebAdminModule } from '../../domains/task-management/index.js';
+import { registerLeadRoutingAdminApi } from '../../domains/lead-routing/index.js';
 import { createAdminAuth } from './admin-auth.js';
 import { webAdminSecurityHeaders } from '../../packages/shared/web-admin-security-headers.js';
 import { registerAdminAccountRoutes } from './routes/admin-account-routes.js';
@@ -123,6 +124,7 @@ registerTelesaleAdminModule({ app, pool, adminAuth, getDocById });
 registerBranchReportAdminModule({ app, pool, adminAuth, getDocById, botUrl: BOT_URL });
 registerCustomerSalesAdminModule({ app, pool, getDocById });
 registerTaskManagementWebAdminModule({ app, pool, requireSuperAdmin: adminAuth.requireSuperAdmin });
+registerLeadRoutingAdminApi({ app, pool, getAdminAuthContext, botUrl: BOT_URL });
 
 // APIs Quản lý Tài khoản Admin (Dành cho Super Admin)
 // Thêm các endpoint khác theo tài liệu THIET_KE_HE_THONG.md ở đây

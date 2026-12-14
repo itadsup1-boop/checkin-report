@@ -11,6 +11,7 @@ import crypto from 'node:crypto';
 import {
     APPROVAL_STATUS,
     buildApprovalCardHtml,
+    computeNetRevenueAfterVat,
     fmtVnd,
     formatSheetDateVN,
     normalizeStaffName,
@@ -109,7 +110,7 @@ export function buildWarehouseExportRequestHtml(record, { escapeHtml, warehouseI
 }
 
 export function buildSalesBroadcastHtml(record, { escapeHtml }) {
-    const splits = parseRevenueSplits(record.revenue_splits, record.consultant, record.paid_amount);
+    const splits = parseRevenueSplits(record.revenue_splits, record.consultant, computeNetRevenueAfterVat(record.paid_amount, record.payment_breakdown));
     const pb = parsePaymentBreakdown(record.payment_breakdown, record.paid_amount);
     const splitTxt = splits.map(s => `${escapeHtml(s.name)}${s.service ? ' · ' + escapeHtml(s.service) : ''}: ${fmtVnd(s.amount)}`).join(' | ') || escapeHtml(record.consultant || '—');
     const payParts = [];

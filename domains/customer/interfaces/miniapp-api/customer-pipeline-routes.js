@@ -12,12 +12,14 @@ import { checkHandoverChat } from '../../infrastructure/postgres/handover-reposi
 import { isHandoverChat } from '../../domain/handover-group.js';
 import {
     APPROVAL_STATUS,
+    computeNetRevenueAfterVat,
     parsePaymentBreakdown,
     parseRevenueSplits,
     resolveTourType
 } from '../../domain/sales-rules.js';
 import { fanOutCustomerRecord } from '../../application/fanout-customer-record.js';
 import { maskCustomerPhone, isMaskedPhone } from '../../../../packages/shared/mask-phone.js';
+import { calculateTourCredit, buildTourReportNotice } from '../../../scheduling/index.js';
 
 function buildOcrPrompt(optionHints = {}) {
     const hintLines = [];
@@ -40,7 +42,7 @@ Hãy đọc chính xác nội dung trong ảnh và CHỈ trả về JSON hợp l
   "gender": "Nữ hoặc Nam",
   "address": "Địa chỉ / Tỉnh thành",
   "occupation": "Nghề nghiệp",
-  "consultant": "Tên nhân viên Tư vấn",
+  "consultant": "Tên nhân viên Tư vấn (CHỈ điền TÊN NGƯỜI thật trong danh sách nhân sự, TUYỆT ĐỐI KHÔNG điền tên dịch vụ hay viết tắt dịch vụ như Đc mắt, Đỗ mắt, TC mặt, GB, PC... Nếu không chắc tên người thì để rỗng \"\")",
   "tele_name": "Tên nhân viên Tele",
   "customer_condition": "Tình trạng của khách hàng",
   "service": "Dịch vụ thực hiện / dự kiến",
@@ -50,10 +52,20 @@ Hãy đọc chính xác nội dung trong ảnh và CHỈ trả về JSON hợp l
 }${hintBlock}`;
 }
 
+function isLikelyNonStaffConsultant(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    if (!s) return false;
+    if (/^(?:gb|pc|tc|dc|đc|pv|seo|km|kc)$/i.test(s)) return true;
+    return /(?:^|\s)(?:mắt|mat|mặt|cơ|lúm|sẹo|béo|tiêm|phẫu|thuật|đính|căng|nâng|cắt|treo|hút|tạo|tc\s|đc\.|đc\s|dc\.|pv\s*-\s*seo)/i.test(s);
+}
+
 function normalizeOcrFields(raw = {}) {
     const f = raw && typeof raw === 'object' ? { ...raw } : {};
     if (f.phone) f.phone = String(f.phone).replace(/\D/g, '').slice(0, 11);
     if (f.cccd) f.cccd = String(f.cccd).replace(/\D/g, '').slice(0, 12);
+    if (f.consultant && isLikelyNonStaffConsultant(f.consultant)) {
+        f.consultant = '';
+    }
     return f;
 }
 
@@ -128,6 +140,8 @@ export function registerCustomerPipelineRoutes({
     drive,
     salesRepository,
     salesSheet,
+    tourRepository,
+    tourSheetSync,
     uploadCustomerMedia,
     authenticateTelegramMiniApp,
     escapeHtml
@@ -154,6 +168,16 @@ export function registerCustomerPipelineRoutes({
                     if (d?.key && Array.isArray(d.options) && d.options.length > 0) {
                         optionHints[d.key] = d.options;
                     }
+                }
+                const empRes = await pool.query(
+                    `SELECT DISTINCT e.full_name FROM public.employees e
+                     JOIN public.telegram_groups tg ON tg.id = e.group_id
+                     WHERE tg.telegram_group_id = $1 AND e.is_active = true AND COALESCE(NULLIF(e.full_name, ''), '.') <> '.'
+                     ORDER BY e.full_name`,
+                    [chatId]
+                ).catch(() => ({ rows: [] }));
+                if (empRes.rows.length > 0) {
+                    optionHints.consultant = Array.from(new Set([...(optionHints.consultant || []), ...empRes.rows.map(r => r.full_name)]));
                 }
             }
 
@@ -187,7 +211,10 @@ export function registerCustomerPipelineRoutes({
 
             const whereParts = [];
             const params = [String(req.query.chat_id || '')];
-            if (digits.length >= 3) {
+            if (digits.length >= 9) {
+                params.push(digits.replace(/^84(?=\d{9}$)/, '0').replace(/^0(?=\d{9}$)/, ''));
+                whereParts.push(`regexp_replace(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), '^(84|0)([0-9]{9})$', '\\2') = $${params.length}`);
+            } else if (digits.length >= 3) {
                 params.push(`%${tail}%`);
                 whereParts.push(`regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') LIKE $${params.length}`);
             }
@@ -231,9 +258,9 @@ export function registerCustomerPipelineRoutes({
             // Gom danh sách khách hàng duy nhất theo (SĐT + tên) kèm số lần đã đến
             const byCustomer = new Map();
             for (const r of rows) {
-                const pKey = String(r.phone || '').replace(/\D/g, '').slice(-9)
-                    || String(r.customer_name || '').trim().toLowerCase();
-                if (!pKey) continue;
+                const phoneKey = String(r.phone || '').replace(/\D/g, '').replace(/^(84|0)(\d{9})$/, '$2');
+                const nameKey = String(r.customer_name || '').trim().toLowerCase().replace(/\s+/g, ' ');
+                const pKey = phoneKey && nameKey ? JSON.stringify([phoneKey, nameKey]) : r.id;
                 const dStr = toDateStr(r);
                 const existing = byCustomer.get(pKey);
                 if (!existing) {
@@ -347,31 +374,48 @@ export function registerCustomerPipelineRoutes({
                 return res.status(400).json({ success: false, message: 'Vui lòng nhập Số điện thoại khách hàng (4–11 chữ số).' });
             }
             if (cleanDigits.length >= 6 && !b.force_duplicate) {
+                // Chống trùng liên nhóm theo toàn bộ chuỗi cơ sở (Lễ tân + Bàn giao + Hồ sơ KH + Xét duyệt)
+                const routing = group.sync_routing || {};
+                const clusterTgIds = Array.from(new Set([
+                    group.telegram_group_id,
+                    routing.reception_group_id,
+                    routing.handover_group_id,
+                    routing.profile_group_id,
+                    routing.approval_group_id
+                ].filter(Boolean).map(String)));
                 const dup = await pool.query(
-                    `SELECT id, customer_name, workflow_stage
-                     FROM public.customer_records
-                     WHERE record_date = $1::date AND group_id = $3
-                       AND regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g') LIKE $2
-                       AND COALESCE(approval_status, 'PENDING') <> 'REJECTED'
+                    `SELECT cr.id, cr.customer_name, cr.workflow_stage, tg.group_name
+                     FROM public.customer_records cr
+                     JOIN public.telegram_groups tg ON tg.id = cr.group_id
+                     WHERE cr.record_date = $1::date
+                       AND tg.telegram_group_id = ANY($3::text[])
+                       AND regexp_replace(COALESCE(cr.phone, ''), '[^0-9]', '', 'g') LIKE $2
+                       AND COALESCE(cr.approval_status, 'PENDING') <> 'REJECTED'
+                       AND cr.workflow_stage IS DISTINCT FROM 'DELETED'
                      LIMIT 1`,
-                    [todayVN, `%${cleanDigits.slice(-7)}`, group.id]
+                    [todayVN, `%${cleanDigits.slice(-7)}`, clusterTgIds]
                 );
                 if (dup.rowCount > 0) {
                     return res.status(409).json({
                         success: false,
                         code: 'DUPLICATE_TODAY',
                         existing: dup.rows[0],
-                        message: `Khách "${dup.rows[0].customer_name}" (SĐT này) đã có phiếu hôm nay! Hãy chuyển sang tab "Tư vấn bàn giao" để cập nhật tiếp, tránh trùng lặp.`
+                        message: `Khách "${dup.rows[0].customer_name}" (SĐT này) đã có phiếu hôm nay ở nhóm "${dup.rows[0].group_name}"! Hãy chuyển sang tab "Tư vấn bàn giao" để cập nhật tiếp, tránh tạo trùng.`
                     });
                 }
             }
+            const ktvNames = Array.from(new Set(
+                (Array.isArray(b.ktv_names) ? b.ktv_names : String(b.ktv_names || '').split(/[,;+/]+/))
+                    .map(s => String(s || '').trim())
+                    .filter(Boolean)
+            ));
             const ins = await pool.query(
                 `INSERT INTO public.customer_records
                  (group_id, record_date, customer_type, tour_type, customer_name, phone, address,
                   cccd, dob, gender, occupation, customer_condition,
-                  consultant, tele_name, funnel, service, doctor_name, sales_note,
+                  consultant, tele_name, funnel, service, doctor_name, nurse_ktv, sales_note,
                   bill_amount, paid_amount, debt_amount, workflow_stage, approval_status)
-                 VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, 0, 0, 0, 'RECEPTION', 'PENDING')
+                 VALUES ($1, $2::date, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, 0, 0, 0, 'RECEPTION', 'PENDING')
                  RETURNING *`,
                 [
                     group.id, todayVN,
@@ -390,6 +434,7 @@ export function registerCustomerPipelineRoutes({
                     String(b.funnel || '').trim() || null,
                     String(b.service || '').trim(),
                     String(b.doctor_name || '').trim() || null,
+                    ktvNames.length > 0 ? ktvNames.join(', ') : null,
                     String(b.sales_note || '').trim() || null
                 ]
             );
@@ -409,6 +454,7 @@ export function registerCustomerPipelineRoutes({
                 ...((rec.consultant || rec.doctor_name) ? [
                     [rec.consultant ? `<b>TV:</b> ${escapeHtml(rec.consultant)}` : '', rec.doctor_name ? `<b>BS:</b> ${escapeHtml(rec.doctor_name)}` : ''].filter(Boolean).join(' | ')
                 ] : []),
+                ...(ktvNames.length > 0 ? [`<b>KTV đón khách:</b> ${escapeHtml(ktvNames.join(', '))}`] : []),
                 ...(rec.customer_condition ? [`<b>Tình trạng:</b> ${escapeHtml(rec.customer_condition)}`] : []),
                 ...(rec.service ? [`<b>Dịch vụ:</b> ${escapeHtml(rec.service)}`] : []),
                 ...(rec.sales_note ? [`<b>Ghi chú:</b> ${escapeHtml(rec.sales_note)}`] : [])
@@ -477,7 +523,101 @@ export function registerCustomerPipelineRoutes({
                 }
             }
 
-            res.json({ success: true, record: rec, forwarded_group_name: forwardedLabel || null, forwarded_group_names: forwardedGroupNames });
+            // 3. Tự động tính công tour cho KTV trong nhóm KTV Báo Tour (áp dụng cả UK & Meditech)
+            let tourRecorded = false;
+            let tourCredit = 0;
+            let tourRecordId = null;
+            const tourGroupId = String(group.sync_routing?.tour_group_id || '').trim();
+            if (ktvNames.length > 0 && tourGroupId && group.sync_routing?.auto_sync_tour !== false && tourRepository) {
+                try {
+                    tourCredit = calculateTourCredit(ktvNames.length);
+                    const tourCustomerType = rec.customer_type === 'OLD' ? 'Khách cũ' : 'Khách mới';
+                    const tourService = rec.service || rec.customer_condition || 'Đón khách (Lễ tân)';
+                    const tourNotes = rec.sales_note
+                        ? `[Đón khách - Lễ tân] ${rec.sales_note}`
+                        : 'Tự động tính công từ phiếu tiếp nhận Lễ tân';
+                    const submittedById = b.submitted_by_id ? Number(b.submitted_by_id) || null : null;
+                    const submittedByName = String(b.submitted_by_name || '').trim() || ktvNames[0];
+
+                    const tourRecord = await tourRepository.insertTourReport({
+                        groupId: tourGroupId,
+                        telegramUserId: submittedById,
+                        reportedBy: submittedByName,
+                        reportDate: todayVN,
+                        customerName: rec.customer_name,
+                        phone: rec.phone,
+                        customerType: tourCustomerType,
+                        doctor: rec.doctor_name || null,
+                        service: tourService,
+                        ktvNames,
+                        tourCredit,
+                        notes: tourNotes,
+                        isValid: true,
+                        status: 'VALID',
+                        rawText: `[Lễ tân -> Tour] Khách: ${rec.customer_name} | SĐT: ${rec.phone} | KTV: ${ktvNames.join(', ')}`
+                    });
+                    tourRecorded = true;
+                    tourRecordId = tourRecord?.id || null;
+
+                    if (bot?.telegram?.sendMessage) {
+                        const noticeText = buildTourReportNotice({
+                            reportDate: todayVN,
+                            customerName: rec.customer_name,
+                            customerType: tourCustomerType,
+                            doctor: rec.doctor_name || '',
+                            phone: maskCustomerPhone(rec.phone),
+                            service: tourService,
+                            ktvNames,
+                            tourCredit,
+                            notes: tourNotes
+                        });
+                        await bot.telegram.sendMessage(
+                            tourGroupId,
+                            `💆‍♀️ <b>TỰ ĐỘNG TÍNH CÔNG TOUR (TỪ LỄ TÂN)</b>\n${escapeHtml(noticeText)}`,
+                            { parse_mode: 'HTML' }
+                        ).catch(err => {
+                            console.error(`[Reception -> Tour Telegram ${tourGroupId} Error]:`, err?.message || err);
+                        });
+                    }
+
+                    if (tourSheetSync) {
+                        tourSheetSync.syncTourToSheet(tourGroupId, {
+                            ...tourRecord,
+                            reportDate: todayVN,
+                            customerName: rec.customer_name,
+                            phone: rec.phone,
+                            customerType: tourCustomerType,
+                            doctor: rec.doctor_name || null,
+                            service: tourService,
+                            ktvNames,
+                            tourCredit,
+                            notes: tourNotes
+                        }).catch(err => {
+                            console.error(`[Reception -> Tour Sheet ${tourGroupId} Error]:`, err?.message || err);
+                        });
+                    }
+                } catch (tourErr) {
+                    console.error(`[Reception -> Tour Insert Error]:`, tourErr?.message || tourErr);
+                }
+            }
+
+            // 3b. Tự động nối khớp hành trình khách từ Team Page/Tele (đánh dấu ARRIVED theo SĐT)
+            let linkedLead = null;
+            if (botApp?.locals?.leadService?.linkArrivalByPhone) {
+                linkedLead = await botApp.locals.leadService.linkArrivalByPhone(rec.phone, rec.id).catch(() => null);
+            }
+
+            res.json({
+                success: true,
+                record: rec,
+                forwarded_group_name: forwardedLabel || null,
+                forwarded_group_names: forwardedGroupNames,
+                tour_recorded: tourRecorded,
+                tour_credit: tourCredit,
+                tour_ktv_names: tourRecorded ? ktvNames : [],
+                tour_record_id: tourRecordId,
+                linked_lead_code: linkedLead?.lead_code || null
+            });
         } catch (err) {
             res.status(500).json({ success: false, message: err.message });
         }
@@ -526,7 +666,24 @@ export function registerCustomerPipelineRoutes({
             const debt = b.debt_amount !== undefined ? Math.max(0, Number(b.debt_amount) || 0) : Math.max(0, bill - paid);
             const tourType = resolveTourType(b.tour_type, b.customer_type || cur.customer_type);
             const paymentBreakdown = parsePaymentBreakdown(b.payment_breakdown, paid);
-            const revenueSplits = parseRevenueSplits(b.revenue_splits, b.consultant || cur.consultant, paid);
+            const netPaidAfterVat = computeNetRevenueAfterVat(paid, paymentBreakdown);
+            const approvalEntry = route.approval_group_id && String(route.approval_group_id) === String(b.chat_id);
+            const identity = value => String(value || '').trim().replace(/\s+/g, ' ').toLowerCase();
+            if (approvalEntry && cur.customer_name && b.customer_name &&
+                identity(cur.customer_name) !== identity(b.customer_name)) {
+                for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
+                return res.status(409).json({ success: false, message: 'Tên khách không khớp phiếu lễ tân. Hãy chọn lại đúng phiếu.' });
+            }
+            const rawSubmittedConsultant = String(b.consultant || '').trim();
+            const parsedSplitsFirst = parseRevenueSplits(b.revenue_splits, '', netPaidAfterVat);
+            if (approvalEntry && netPaidAfterVat > 0 && !parsedSplitsFirst.length) {
+                for (const file of uploadedFiles) fs.rmSync(file.path, { force: true });
+                return res.status(400).json({ success: false, message: 'Chưa nhận được phần chia doanh số. Hãy chọn người hưởng và số tiền.' });
+            }
+            const safeSubmittedConsultant = (!rawSubmittedConsultant || isLikelyNonStaffConsultant(rawSubmittedConsultant))
+                ? (parsedSplitsFirst[0]?.name || (!isLikelyNonStaffConsultant(cur.consultant) ? String(cur.consultant || '').trim() : ''))
+                : rawSubmittedConsultant;
+            const revenueSplits = parseRevenueSplits(b.revenue_splits, safeSubmittedConsultant || cur.consultant, netPaidAfterVat);
 
             const cleanSubmitPhone = isMaskedPhone(b.phone) ? '' : String(b.phone || '').replace(/\D/g, '').trim();
             const existingDigits = String(cur.phone || '').replace(/\D/g, '');
@@ -592,7 +749,7 @@ export function registerCustomerPipelineRoutes({
                     String(b.customer_name || '').trim(),
                     phoneForUpdate,
                     String(b.address || '').trim(),
-                    String(b.consultant || '').trim(), String(b.service || '').trim(), String(b.funnel || '').trim(),
+                    safeSubmittedConsultant, String(b.service || '').trim(), String(b.funnel || '').trim(),
                     String(b.doctor_name || '').trim(), String(b.nurse_ktv || b.operator || '').trim(),
                     String(b.tele_name || '').trim(), String(b.commitment || '').trim(),
                     String(b.warranty || '').trim(), String(b.gift || '').trim(),
@@ -634,7 +791,7 @@ export function registerCustomerPipelineRoutes({
                     let driveFolderLink = cur.drive_folder_link || '';
                     if (uploadedFiles.length > 0 && drive?.folderForCustomer && drive?.upload) {
                         try {
-                            const folder = await drive.folderForCustomer(cur.customer_drive_folder_id, b.phone || cur.phone);
+                            const folder = await drive.folderForCustomer(cur.customer_drive_folder_id, b.phone || cur.phone, { groupName: cur.group_name });
                             driveFolderLink = folder?.webViewLink || driveFolderLink;
                             const mediaUrls = [];
                             for (const file of uploadedFiles) {
