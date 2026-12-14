@@ -8,7 +8,7 @@
  * không phải sửa hai nơi đó khi đợt tách này diễn ra.
  */
 
-import { createLeaveRequestRepository } from '../infrastructure/postgres/leave-request-repository.js';
+import { createLeaveRequestRepository, dispatchTeamPageLate } from '../infrastructure/postgres/leave-request-repository.js';
 import {
     IMMEDIATE_LEAVE_TYPES, SCHEDULE_LEAVE_TYPES, AUTO_APPROVER,
     toDateKey, effectiveShiftForRequest, snapshotSchedule, shouldFinalizeAbsence
@@ -16,6 +16,41 @@ import {
 import { applyApprovedLeavePenalties, finalizeUnauthorizedAbsences } from './attendance-penalties.js';
 
 const repository = createLeaveRequestRepository();
+
+export function teamPageLateText(event, targetTime) {
+    const name = String(event.full_name).replace(/\s+/g, ' ').trim();
+    const branch = event.office?.toLowerCase().endsWith('nguyễn khang') ? 'Nguyễn Khang' : 'Nam Đồng';
+    const header = name + ' · Telesale ' + branch + '\nNgày ' + event.work_date;
+    if (event.status !== 'APPROVED') {
+        return '🔄 CẬP NHẬT CHIA SỐ\n' + header +
+            '\nĐăng ký đi muộn đã được thu hồi. Nhờ Team Page kiểm tra lại lịch chia số.';
+    }
+    const until = /^([01]\d|2[0-3]):[0-5]\d$/.test(targetTime || '') ? ' đến ' + targetTime : '';
+    const minutes = Number(event.late_minutes);
+    const duration = minutes > 0 ? ' (' + minutes + ' phút)' : '';
+    return '⏰ ĐIỀU CHỈNH LƯỢT CHIA SỐ\n' + header + '\nĐã đăng ký đi muộn' + until + duration +
+        '.\nNhờ Team Page lùi lượt chia số cho bạn đến khi bạn vào ca.';
+}
+
+export async function notifyTeamPageLate(pool, requestId, targetTime, sendMessage) {
+    try {
+        return await dispatchTeamPageLate(pool, requestId, async event => {
+            const text = teamPageLateText(event, targetTime);
+            if (sendMessage) return sendMessage(event.target, text);
+            const token = process.env.TELEGRAM_BOT_TOKEN;
+            if (!token) throw Error('Missing bot token');
+            const res = await fetch('https://api.telegram.org/bot' + token + '/sendMessage', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chat_id: event.target, text, disable_web_page_preview: true }),
+                signal: AbortSignal.timeout(7000)
+            });
+            if (!res.ok || !(await res.json()).ok) throw Error('Telegram delivery failed');
+        });
+    } catch (error) {
+        console.error('[Team Page Late] Không gửi được thông báo', error.code || error.name);
+        return false;
+    }
+}
 
 async function restorePreviousAutoAcceptedRequest(client, previousRequest) {
     if (!previousRequest?.auto_accepted || previousRequest.status !== 'APPROVED') return;
@@ -96,7 +131,7 @@ export async function createAutoAcceptedLeaveRequest({
         }
 
         await client.query('COMMIT');
-        return { request, leavePenalties };
+        return { request, leavePenalties, previousLateId: previousRequest?.request_type === 'LATE' ? previousRequest.id : null };
     } catch (error) {
         await client.query('ROLLBACK').catch(() => {});
         throw error;

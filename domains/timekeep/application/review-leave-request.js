@@ -10,7 +10,7 @@
 
 import { createLeaveRequestRepository } from '../infrastructure/postgres/leave-request-repository.js';
 import { createPenaltyRepository } from '../infrastructure/postgres/penalty-repository.js';
-import { rejectAutoAcceptedLeaveRequest } from './leave-request-service.js';
+import { rejectAutoAcceptedLeaveRequest, notifyTeamPageLate } from './leave-request-service.js';
 import { applyApprovedLeavePenalties } from './attendance-penalties.js';
 
 const repository = createLeaveRequestRepository();
@@ -106,6 +106,9 @@ export function createReviewLeaveRequest({ pool, isSystemAdmin, isManager, momen
             }
         }
 
+        if (request.request_type === 'LATE' && !isAutoConfirmApprove) {
+            await notifyTeamPageLate(pool, requestId);
+        }
         const updatedMsg = buildReviewedMessage(request, newStatus, adminName, moment);
 
         if (syncNeeded) syncSheets().catch(e => console.error('Sync sheet error:', e));

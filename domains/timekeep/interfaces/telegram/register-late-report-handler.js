@@ -21,12 +21,9 @@ const DEFAULT_LATE_MINUTES = 30;
 // Có thể kích hoạt lại bằng biến môi trường ENABLE_TELEGRAM_TEXT_LATE_REPORT=true.
 const ENABLE_TELEGRAM_TEXT_LATE_REPORT = process.env.ENABLE_TELEGRAM_TEXT_LATE_REPORT === 'true';
 
-export function registerLateReportHandler({ bot, findEmployeeContext, saveLeaveRequest, moment, scheduleRepository }) {
+export function registerLateReportHandler({ bot, findEmployeeContext, saveLeaveRequest, moment, scheduleRepository, enabled = ENABLE_TELEGRAM_TEXT_LATE_REPORT }) {
+    if (!enabled) return;
     bot.on('text', async (ctx, next) => {
-        if (process.env.ENABLE_TELEGRAM_TEXT_LATE_REPORT !== 'true') {
-            return next();
-        }
-
         try {
             if (!ctx.chat || !['group', 'supergroup'].includes(ctx.chat.type)) return next();
 

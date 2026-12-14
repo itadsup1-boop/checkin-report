@@ -10,6 +10,57 @@
 
 import { toDateKey } from '../../domain/leave-request-rules.js';
 
+// Team Page chỉ nhận dữ liệu điều phối chia số của văn phòng đã liên kết.
+export async function getTeamPageLateEvent(client, requestId) {
+    const { rows } = await client.query(`
+        SELECT r.id, r.status, r.late_minutes, to_char(r.date, 'DD/MM/YYYY') AS work_date,
+               e.full_name, trim(office.group_name) AS office, page.telegram_group_id AS target
+        FROM tk_leave_requests r
+        JOIN employees e ON e.id = r.user_id AND e.is_active
+        JOIN telegram_groups office ON office.id = r.group_id
+            AND office.telegram_group_id = e.telegram_group_id
+            AND office.is_active AND NOT office.is_deleted AND office.bot_role = 'timekeep'
+        JOIN telegram_groups tele ON tele.group_name = '00. BC TELESALE'
+            AND tele.is_active AND NOT tele.is_deleted AND tele.bot_role = 'telesale'
+        JOIN telesale_form_configs f ON f.telegram_group_id = tele.telegram_group_id
+        JOIN telegram_groups page ON page.telegram_group_id = f.schedule_settings->>'lead_share_target_group_id'
+            AND upper(trim(page.group_name)) = 'TEAM PAGE' AND page.is_active AND NOT page.is_deleted
+        WHERE r.id = $1 AND r.request_type = 'LATE'
+          AND r.date >= (now() AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+          AND lower(trim(office.group_name)) IN ('00. check in vp nam đồng', '00. check in vp nguyễn khang')
+          AND lower(trim(e.role)) = 'telesale'`, [requestId]);
+    if (rows.length > 1) throw Error('Ambiguous Team Page');
+    return rows[0];
+}
+
+export async function dispatchTeamPageLate(pool, requestId, send) {
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', ['team-page-late:' + requestId]);
+        const event = await getTeamPageLateEvent(client, requestId);
+        let sent = false;
+        if (event) {
+            const key = 'team-page-late:' + event.target + ':' + requestId;
+            const active = event.status === 'APPROVED';
+            const change = active
+                ? await client.query('INSERT INTO telesale_cron_dedup(dedup_key) VALUES ($1) ON CONFLICT DO NOTHING RETURNING dedup_key', [key])
+                : await client.query('DELETE FROM telesale_cron_dedup WHERE dedup_key=$1 RETURNING dedup_key', [key]);
+            if (change.rowCount === 1) {
+                await send(event);
+                sent = true;
+            }
+        }
+        await client.query('COMMIT');
+        return sent;
+    } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+    } finally {
+        client.release();
+    }
+}
+
 export function createLeaveRequestRepository() {
     async function restoreSchedule(client, { group_id, user_id, appliedShift }, snapshot, dateKey) {
         if (!snapshot?.existed) {

@@ -3,7 +3,7 @@
  * từ chối sau đó (xem `application/leave-request-service.js`).
  */
 
-import { IMMEDIATE_LEAVE_TYPES, createAutoAcceptedLeaveRequest } from './leave-request-service.js';
+import { IMMEDIATE_LEAVE_TYPES, createAutoAcceptedLeaveRequest, notifyTeamPageLate } from './leave-request-service.js';
 import { createLeaveRequestRepository } from '../infrastructure/postgres/leave-request-repository.js';
 import { getMonthDateRange, checkLateRequestMonthlyQuota, MAX_MONTHLY_LATE_REQUESTS } from '../domain/leave-request-rules.js';
 
@@ -314,6 +314,11 @@ export function createSaveLeaveRequest({
             pool, groupId, userId: user.id, requestType, lateMinutes, date, reason: cleanReason, proofUrl
         });
         const requestId = autoAccepted.request.id;
+        if (isLate) {
+            await notifyTeamPageLate(pool, requestId, targetTime);
+        } else if (autoAccepted.previousLateId) {
+            await notifyTeamPageLate(pool, autoAccepted.previousLateId);
+        }
 
         if (telegramGroupId) {
             let msg = `✅ <b>ĐƠN ĐÃ ĐƯỢC TỰ ĐỘNG CHẤP NHẬN</b>\n\n` +

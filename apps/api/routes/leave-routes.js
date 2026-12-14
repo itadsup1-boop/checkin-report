@@ -1,3 +1,5 @@
+import { notifyTeamPageLate } from '../../../domains/timekeep/application/leave-request-service.js';
+
 export function registerLeaveRoutes({
     app,
     pool,
@@ -385,6 +387,9 @@ export function registerLeaveRoutes({
                 syncAllTimekeepSheets().catch(e => console.error('Sheet sync error:', e));
             }
     
+            if (request.request_type === 'LATE' && request.status !== status) {
+                await notifyTeamPageLate(pool, id);
+            }
             // 4. Notify employee via Telegram Bot
             const userRes = await pool.query('SELECT telegram_id FROM employees WHERE id = $1', [request.user_id]);
             if (userRes.rows.length > 0 && userRes.rows[0].telegram_id) {

@@ -2,9 +2,49 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {
+    notifyTeamPageLate, teamPageLateText,
     effectiveShiftForRequest,
     snapshotSchedule
 } from '../application/leave-request-service.js';
+
+test('Team Page nhận đúng thời lượng, không lộ lý do và không gửi lặp khi duyệt lại', async () => {
+    const event = { full_name: 'Nhân viên A', work_date: '14/12/2026', late_minutes: 60,
+        status: 'APPROVED', reason: 'private', proof_url: 'secret', target: '-1' };
+    const sent = [];
+    const keys = new Set();
+    let routed = false;
+    const pool = { connect: async () => ({
+        async query(sql, params) {
+            if (sql.includes('FROM tk_leave_requests')) return { rows: routed ? [event] : [] };
+            if (sql.startsWith('INSERT INTO telesale_cron_dedup')) {
+                const before = keys.size;
+                keys.add(params[0]);
+                return { rowCount: keys.size - before };
+            }
+            if (sql.startsWith('DELETE FROM telesale_cron_dedup')) return { rowCount: Number(keys.delete(params[0])) };
+            return {};
+        }, release() {}
+    }) };
+    const notify = () => notifyTeamPageLate(pool, 1, '09:00', async (target, text) => sent.push({ target, text }));
+    assert.equal(await notify(), false);
+    routed = true;
+    event.status = 'PENDING';
+    assert.equal(await notify(), false);
+    event.status = 'APPROVED';
+    assert.equal(await notify(), true);
+    assert.equal(await notify(), false);
+    assert.equal(sent[0].target, '-1');
+    assert.match(sent[0].text, /09:00 \(60 phút\)/);
+    assert.match(teamPageLateText({ ...event, office: '00. Check in VP NGUYỄN KHANG' }), /Telesale Nguyễn Khang/);
+    assert.match(teamPageLateText({ ...event, office: '00. CHECK IN vp Nam Đồng' }), /Telesale Nam Đồng/);
+    assert.doesNotMatch(sent[0].text, /private|secret/);
+    assert.doesNotMatch(teamPageLateText(event, '99:99'), /99:99/);
+    event.status = 'REJECTED';
+    assert.equal(await notify(), true);
+    assert.equal(await notify(), false);
+    assert.equal(sent.length, 2);
+    assert.match(sent[1].text, /thu hồi/);
+});
 
 test('maps immediate leave request types to the effective schedule', () => {
     assert.equal(effectiveShiftForRequest('FULL_DAY'), 'OFF');
