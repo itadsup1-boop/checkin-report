@@ -11,7 +11,7 @@ export function registerPersonalStatsRoutes({ botApp, getPersonalStats }) {
             const { chat_id } = req.query;
             const telegram_id = req.verifiedTelegramId || req.query.telegram_id;
 
-            const result = await getPersonalStats({ telegramId: telegram_id, chatId: chat_id });
+            const result = await getPersonalStats({ telegramId: telegram_id, chatId: chat_id, verified: Boolean(req.verifiedTelegramId) });
             if (!result.ok) {
                 return res.status(result.status).json({ error: result.message });
             }

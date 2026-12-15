@@ -234,8 +234,6 @@
             display: flex;
             flex-direction: column;
             gap: 10px;
-            max-height: 380px;
-            overflow-y: auto;
             padding-right: 4px;
         }
 
@@ -427,6 +425,26 @@
         ::-webkit-scrollbar-thumb:hover {
             background: rgba(255, 255, 255, 0.15);
         }
+        .week-tools { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px }
+        .week-tools button, #teamFilter { background:#293852; border:1px solid #445573; color:#edf4ff; border-radius:11px; padding:11px; font:inherit; font-size:13px; font-weight:600; cursor:pointer }
+        #teamToggle { flex:1; background:#4338ca }
+        #weekLabel, #teamHelp, .day-notes, .totals { font-size:12px; line-height:1.6; color:#cbd5e1; margin:8px 0 }
+        #teamFilter { width:100%; margin-bottom:8px }
+        .days-grid { grid-template-columns: repeat(7,minmax(0,1fr)) }
+        .week-person { width:100%; font:inherit; color:inherit; text-align:left; cursor:pointer; overflow-wrap:anywhere }
+        .week-person .day-shift { font-size:10px; padding:6px 0; line-height:1.55; background:#26344b }
+        .week-person b { display:block; color:#fda4af }
+        .week-person .late { color:#fcd34d }
+        .week-person .early { color:#5eead4 }
+        .week-person .asked { color:#c4b5fd }
+        .day-notes { border-top:1px solid #41516a; padding-top:8px }
+        @media print {
+            body, .container, .card, .schedule-list { display:block; max-width:none; overflow:visible; padding:0 }
+            * { background:white!important; color:black!important; box-shadow:none!important; backdrop-filter:none!important }
+            .card > :not(.schedule-section):not(#weekLabel), .week-tools, #teamFilter { display:none!important }
+            .schedule-item { display:block; break-inside:avoid; border:1px solid #bbb; margin-bottom:8px }
+            .day-notes { display:block!important }
+        }
     </style>
   <link rel="icon" type="image/jpeg" href="/logo-adsup.jpg" />
   <link rel="apple-touch-icon" href="/logo-adsup.jpg" />
@@ -484,6 +502,23 @@
                 <button id="tabNext" class="tab-btn" onclick="switchTab('next')">Tuần Sau</button>
             </div>
 
+            <div class="week-tools">
+                <button hidden id="teamToggle" onclick="switchTab(currentTab === 'team' ? 'current' : 'team')">Theo dõi nhân sự tuần này</button>
+                <button onclick="printWeek()">In lịch</button>
+            </div>
+            <div id="weekLabel"></div>
+            <div id="teamHelp" hidden>
+                <select id="teamFilter" aria-label="Lọc nhân sự" onchange="renderTeam()">
+                    <option value="all">Tất cả · Nghỉ nhiều nhất trước</option>
+                    <option value="rest">Nghỉ đột xuất</option>
+                    <option value="requested">Đã xin đi muộn</option>
+                    <option value="late">Đến muộn</option>
+                    <option value="early">Đến sớm</option>
+                    <option value="out">Về sớm</option>
+                </select>
+                <div id="teamSummary"></div>
+                Chỉ tính đơn đã duyệt. Sáng hoặc chiều tính ½ ngày. Giờ đến so với đầu ca, chưa trừ ân hạn hay phép. Bấm tên để xem từng ngày.
+            </div>
             <!-- Weekly Schedule Container -->
             <div class="schedule-section">
                 <!-- Header Days of the week row -->
@@ -622,6 +657,16 @@
                 });
         }
 
+        function printWeek() {
+            if (currentTab === 'team') {
+                document.getElementById('teamFilter').value = 'all';
+                renderTeam();
+            }
+            window.print();
+        }
+
+        const shortDate = d => d.slice(8) + '/' + d.slice(5,7);
+
         function switchTab(tab) {
             currentTab = tab;
             document.getElementById('tabCurrent').classList.toggle('active', tab === 'current');
@@ -629,7 +674,15 @@
 
             if (!apiData) return;
 
-            const weekRange = tab === 'current' ? apiData.current_week : apiData.next_week;
+            const weekRange = tab === 'next' ? apiData.next_week : apiData.current_week;
+            const toggle = document.getElementById('teamToggle');
+            toggle.hidden = !Array.isArray(apiData.team_week);
+            toggle.textContent = tab === 'team' ? 'Quay lại lịch làm việc' : 'Theo dõi nhân sự tuần này';
+            document.getElementById('teamHelp').hidden = tab !== 'team';
+            document.getElementById('weekLabel').textContent = apiData.group_name + ' · ' +
+                (tab === 'team' ? 'Theo dõi nhân sự' : 'Lịch làm việc') + ' · ' +
+                shortDate(weekRange.start) + ' – ' + shortDate(weekRange.end) + '/' + weekRange.end.slice(0,4);
+            if (tab === 'team') return renderTeam();
             renderSchedules(weekRange);
         }
 
@@ -640,9 +693,75 @@
             const end = new Date(endStr);
             while (current <= end) {
                 dates.push(current.toISOString().slice(0, 10));
-                current.setDate(current.getDate() + 1);
+                current.setUTCDate(current.getUTCDate() + 1);
             }
             return dates;
+        }
+
+        function renderTeam() {
+            const list = document.getElementById('scheduleList');
+            list.replaceChildren();
+            const range = apiData.current_week;
+            const dates = getDatesInRange(range.start, range.end);
+            const people = new Map();
+            for (const day of apiData.team_week) {
+                if (!people.has(day.user_id)) people.set(day.user_id, { name:day.full_name, days:new Map() });
+                people.get(day.user_id).days.set(day.date, day);
+            }
+            const filter = document.getElementById('teamFilter').value;
+            const rows = [...people.values()].map(person => {
+                const days = [...person.days.values()];
+                return { ...person, rest:days.reduce((sum,d) => sum + d.rest, 0),
+                    requested:days.filter(d => d.requested !== null).length,
+                    late:days.filter(d => d.delta > 0).length, early:days.filter(d => d.delta < 0).length,
+                    out:days.filter(d => d.earlyOut > 0).length };
+            }).filter(p => filter === 'all' || p[filter] > 0);
+            const key = filter === 'all' ? 'rest' : filter;
+            rows.sort((a,b) => b[key] - a[key] || b.late - a.late || a.name.localeCompare(b.name,'vi'));
+            document.getElementById('teamSummary').textContent = rows.length + '/' + people.size +
+                ' nhân sự · ' + rows.reduce((n,p) => n + p.rest,0).toLocaleString('vi-VN') + ' ngày nghỉ đột xuất';
+            if (!rows.length) list.textContent = 'Không có nhân sự phù hợp.';
+            for (const p of rows) {
+                const item = document.createElement('button');
+                item.className = 'schedule-item week-person';
+                item.innerHTML = '<div class="employee-name"></div><div class="totals"></div><div class="days-grid"></div><div class="day-notes" hidden></div>';
+                item.firstElementChild.textContent = p.name + ' · Nghỉ ' + p.rest.toLocaleString('vi-VN') + ' ngày ▾';
+                item.children[1].textContent = 'Xin muộn ' + p.requested + ' · Muộn ' + p.late + ' · Đến sớm ' + p.early + ' · Về sớm ' + p.out;
+                const notes = item.lastElementChild;
+                item.setAttribute('aria-expanded','false');
+                item.onclick = () => {
+                    notes.hidden = !notes.hidden;
+                    item.setAttribute('aria-expanded', String(!notes.hidden));
+                };
+                for (const date of dates) {
+                    const d = p.days.get(date);
+                    const cell = document.createElement('div');
+                    cell.className = 'day-shift';
+                    cell.textContent = date.slice(8);
+                    item.children[2].append(cell);
+                    const info = [];
+                    function mark(label, style, detail) {
+                        const badge = document.createElement('b');
+                        badge.className = style;
+                        badge.textContent = label;
+                        cell.append(badge);
+                        info.push(detail);
+                    }
+                    if (d?.rest) mark(d.rest === 1 ? 'Nghỉ' : '½', '', 'Nghỉ ' + d.leave.toLowerCase());
+                    if (d && d.requested !== null) mark('Xin','asked','Xin muộn ' + d.requested + ' phút');
+                    if (d?.delta > 0) mark('Muộn','late','Đến muộn ' + d.delta + ' phút');
+                    if (d?.delta < 0) mark('Sớm','early','Đến sớm ' + -d.delta + ' phút');
+                    if (d?.earlyOut) mark('Về','late','Về sớm ' + d.earlyOut + ' phút');
+                    if (!info.length) mark(d?.arrival ? 'Vào' : d?.shift_type === 'OFF' ? 'OFF' : '–','asked','');
+                    const line = document.createElement('div');
+                    line.textContent = [shortDate(date), d?.shift_type === 'OFF' && !d.rest ? 'OFF' : '',
+                        d?.arrival && 'Vào ' + d.arrival, d?.departure && 'Ra ' + d.departure, ...info]
+                        .filter(Boolean).join(' · ');
+                    if (line.textContent === shortDate(date)) line.textContent += ' · Chưa có dữ liệu';
+                    notes.append(line);
+                }
+                list.append(item);
+            }
         }
 
         function renderSchedules(weekRange) {
@@ -656,6 +775,7 @@
             
             // Initialize empty structures for all employees we have schedules for
             apiData.schedules.forEach(s => {
+                if (!weekDates.includes(s.date)) return;
                 if (!userSchedules[s.user_id]) {
                     userSchedules[s.user_id] = {
                         name: s.full_name,
@@ -688,6 +808,9 @@
                     } else if (shift === 'CA_2' || shift === 'CA_CHIEU') {
                         shiftClass = 'shift-ca2';
                         shiftLabel = 'CA MUỘN';
+                    } else if (['CA_9_17','HALF_DAY_AM_WORK','HALF_DAY_PM_WORK'].includes(shift)) {
+                        shiftClass = 'shift-ca1';
+                        shiftLabel = {CA_9_17:'9–17', HALF_DAY_AM_WORK:'SÁNG', HALF_DAY_PM_WORK:'CHIỀU'}[shift];
                     } else if (shift === 'FULL_DAY') {
                         shiftClass = 'shift-full';
                         shiftLabel = 'FULL';
@@ -700,12 +823,13 @@
                 });
 
                 item.innerHTML = `
-                    <div class="employee-name">${emp.name}</div>
+                    <div class="employee-name"></div>
                     <div class="days-grid">
                         ${daysHtml}
                     </div>
                 `;
 
+                item.firstElementChild.textContent = emp.name;
                 listContainer.appendChild(item);
             });
         }

@@ -459,8 +459,10 @@ export function createBranchReportService({ repository, sendMessageToRoleGroup, 
             return tokens.length === 0 || !tokens.some(t => submittedTgIds.has(t));
         });
 
+        const phones = await repository.getBranchPhoneCounts?.(telegramGroupId, rangeStart, rangeEnd);
         const aggregate = aggregateBranchSummary({
             reports,
+            phoneCounts: phones?.range,
             supplement,
             staffFields: config.staff_fields,
             supplementFields: config.supplement_fields
@@ -481,6 +483,10 @@ export function createBranchReportService({ repository, sendMessageToRoleGroup, 
         const kpiRowMap = new Map(kpiRows.map(k => [String(k.telegram_id), k]));
 
         const groupMonthTotals = sumNumericFormValues(monthReports, config.staff_fields);
+        if (phones) {
+            groupMonthTotals.don_moi = phones.month.newC;
+            groupMonthTotals.don_cu = phones.month.oldC;
+        }
         const totalGroupKpi = kpiRows.reduce((sum, k) => sum + Number(k.monthly_kpi_target || 0), 0);
         const monthlyAutoSummary = computeMonthlyAutoSummary({
             previousTotals: groupMonthTotals,

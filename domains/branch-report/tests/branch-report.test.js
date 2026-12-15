@@ -8,6 +8,7 @@ import {
 } from '../infrastructure/excel/branch-report-excel.js';
 import {
     aggregateBranchSummary,
+    branchPhoneCounts,
     computeMonthlyAutoSummary,
     normalizeConfig,
     normalizeFieldsConfig,
@@ -24,6 +25,47 @@ import {
     buildReminderMessage
 } from '../domain/branch-report-messages.js';
 import { createBranchReportService } from '../application/branch-report-service.js';
+import { createUnifiedReportAggregator } from '../../telesale/application/unified-report-aggregator.js';
+
+test('BCDS đếm một lần mỗi SĐT trong kỳ, giữ hai số đủ khác nhau dù trùng đuôi', () => {
+    const day = '2026-12-14';
+    const rows = [
+        { day: '2026-11-29', phone: '0901234567' },
+        { day, phone: '+84 901 234 567' }, { day, phone: '0901234567' },
+        { day, phone: '0911134567' }, { day, phone: '*****34567' },
+        { day, phone: '0987654321' }, { day, phone: '*****54321' },
+        { day, phone: '' }, { day, phone: '0911111111', workflow_stage: 'BONG' },
+        { day, phone: '0922222222', approval_status: 'REJECTED' },
+        { day, phone: '0933333333', workflow_stage: 'DELETED' }
+    ];
+    assert.deepEqual(branchPhoneCounts(rows, day, day), { totalC: 3, newC: 2, oldC: 1, unresolved: 2, partial: 0 });
+});
+
+test('Tin riêng BCDS không cộng phần công 0,5 vào số khách hoặc chia đôi doanh số', async () => {
+    const pool = { query: async sql => {
+        if (sql.includes('WITH linked')) return { rows: [
+            { day: '2026-12-10', phone: '0912345678' },
+            { day: '2026-12-14', phone: '0912345678', customer_type: 'OLD' },
+            { day: '2026-12-14', phone: '0912345678' },
+            { day: '2026-12-14', phone: '22222' }
+        ] };
+        if (sql.includes('branch_employee_kpis')) return { rows: [] };
+        return { rows: [
+            { name: 'A', new_c: 1.5, new_rev: 3000000, tot_rev: 3000000 },
+            { name: 'B', new_c: 2, new_rev: 5000000, tot_rev: 5000000 }
+        ] };
+    } };
+    const result = await createUnifiedReportAggregator({ pool }).getBranchSalesSnapshot({
+        telegramGroupId: '-1', dateStr: '2026-12-14'
+    });
+    assert.equal(result.today.totalC, 2);
+    assert.equal(result.today.oldC, 1);
+    assert.equal(result.month.totalC, 2);
+    assert.equal(result.month.newC, 2);
+    assert.equal(result.month.totalRev, 8000000);
+    assert.equal(result.month.tbbNew, 4000000);
+    assert.equal(result.month.rows[0].newC, 1.5);
+});
 
 test('parseNumericValue: chuẩn hóa đúng số nguyên và tiền tệ VNĐ, chặn số âm & chữ', () => {
     assert.deepEqual(parseNumericValue('15tr', 'currency'), { ok: true, value: 15_000_000, isEmpty: false });

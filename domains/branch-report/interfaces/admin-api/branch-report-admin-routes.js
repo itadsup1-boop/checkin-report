@@ -202,7 +202,9 @@ export function registerBranchReportAdminRoutes({
                 startDate,
                 endDate
             });
+            const phones = await repository.getBranchPhoneCounts?.(telegramGroupId, startDate, endDate);
             const aggregate = aggregateBranchSummary({
+                phoneCounts: phones?.range,
                 reports,
                 supplement: null,
                 staffFields: config.staff_fields,

@@ -1,6 +1,40 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { describeTeamDay, createGetPersonalStats } from '../../domains/timekeep/application/get-personal-stats.js';
+import moment from 'moment';
+
+test('theo dõi tuần tách OFF, nghỉ nửa buổi, đơn xin muộn và giờ thực tế', () => {
+    const base = { date: '2026-12-14', shift_type: 'CA_9_17', arrival: '08:50', departure: '16:45' };
+    const early = describeTeamDay({ ...base, types: ['LATE'], minutes: 30 });
+    assert.equal(early.requested, 30);
+    assert.equal(early.delta, -10);
+    assert.equal(early.earlyOut, 15);
+    assert.equal(describeTeamDay({ ...base, arrival: '09:32' }).delta, 32);
+    assert.equal(describeTeamDay({ ...base, shift_type: 'OFF' }).rest, 0);
+    assert.equal(describeTeamDay({ ...base, types: ['HALF_DAY_PM'] }).rest, 0.5);
+    assert.equal(describeTeamDay({ ...base, types: ['FULL_DAY','HALF_DAY_AM'] }).rest, 1);
+    assert.equal(describeTeamDay({ ...base, arrival: null }).delta, null);
+});
+
+test('chỉ quản lý đã xác thực đúng nhóm mới nhận chi tiết tuần', async () => {
+    const user = { id: 'u', group_id: 'g', resolved_group_id: 'g', role: 'admin' };
+    const { getPersonalStats } = createGetPersonalStats({
+        moment, isSystemAdmin: () => false, findEmployeeContext: async () => user,
+        scheduleRepository: { findGroupByTelegramGroupId: async () => ({ id: 'g' }) },
+        attendanceRepository: { findGroupSchedulesForRange: async () => [], findLatePenaltiesInRange: async () => [],
+            findTeamWeek: async () => [] }
+    });
+    const read = async verified => (await getPersonalStats({ telegramId: '1', chatId: '2', verified })).data.team_week;
+    assert.equal(await read(false), undefined);
+    assert.deepEqual(await read(true), []);
+    user.group_id = 'other';
+    assert.equal(await read(true), undefined);
+    user.group_id = 'g';
+    user.role = 'employee';
+    assert.equal(await read(true), undefined);
+});
+
 import { findEmployeeForTimekeepContext } from './timekeep-employee-context.js';
 
 test('ưu tiên hồ sơ của đúng nhóm khi một Telegram ID thuộc nhiều nhóm', async () => {

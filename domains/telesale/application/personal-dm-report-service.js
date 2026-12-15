@@ -379,7 +379,9 @@ export function createPersonalDmReportService({
     function buildSalesTableBlock(title, bucket, showKpi = false) {
         const out = [
             `<b>${title}</b>`,
-            `Đón: <b>${bucket.totalC}</b> (Mới: ${bucket.newC} | Cũ: ${bucket.oldC})`,
+            `${bucket.phoneCounts ? 'Khách theo SĐT' : 'Đón'}: <b>${bucket.totalC}</b> (Mới: ${bucket.newC} | Cũ: ${bucket.oldC})`,
+            ...(bucket.phoneCounts?.partial ? [`<i>Trong đó ${bucket.phoneCounts.partial} số chỉ có phần đuôi.</i>`] : []),
+            ...(bucket.phoneCounts?.unresolved ? [`<i>Chưa tính ${bucket.phoneCounts.unresolved} phiếu thiếu số hoặc trùng đuôi chưa xác định.</i>`] : []),
             `Tổng DS: <b>${fmtVnd(bucket.totalRev)}</b>`,
             `• DS Mới: <b>${fmtVnd(bucket.newRev)}</b> (${bucket.newPct}%) | TBB Mới: <b>${fmtVnd(bucket.tbbNew)}</b>`,
             `• DS Cũ: <b>${fmtVnd(bucket.oldRev)}</b> (${bucket.oldPct}%) | TBB Cũ: <b>${fmtVnd(bucket.tbbOld)}</b>`
@@ -393,6 +395,7 @@ export function createPersonalDmReportService({
             return right ? str.padStart(w, ' ') : str.padEnd(w, ' ');
         };
         const hasAnyKpi = showKpi && bucket.rows.some(r => r.kpiPct !== null && r.kpiPct !== undefined);
+        if (bucket.phoneCounts) out.push('<i>M/C bên dưới là phần công mới/cũ của từng người.</i>');
         const header = hasAnyKpi
             ? `${pad('NV', 11)}|${pad('M/C', 6, true)}|${pad('DS M', 6, true)}|${pad('DS C', 6, true)}|${pad('TBB M', 6, true)}|${pad('KPI', 4, true)}`
             : `${pad('NV', 12)}|${pad('M/C', 6, true)}|${pad('DS M', 6, true)}|${pad('DS C', 6, true)}|${pad('TBB M/C', 9, true)}`;

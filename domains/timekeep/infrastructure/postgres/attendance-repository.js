@@ -87,8 +87,40 @@ export function createAttendanceRepository({ pool }) {
             SELECT s.user_id, u.full_name, s.date::text, s.shift_type
             FROM tk_schedules s
             JOIN employees u ON s.user_id = u.id
-            WHERE u.group_id = $1 AND s.date >= $2 AND s.date <= $3
+            WHERE s.group_id = $1 AND s.date >= $2 AND s.date <= $3
             ORDER BY u.full_name ASC, s.date ASC
+        `, [groupId, fromDate, toDate]);
+        return result.rows;
+    }
+
+    async function findTeamWeek(groupId, fromDate, toDate) {
+        const result = await pool.query(`
+            WITH punches AS (
+                SELECT user_id, date, MIN(check_in_time) AS arrival, MAX(checkout_time) AS departure
+                FROM tk_check_ins WHERE group_id = $1 AND date BETWEEN $2 AND $3 AND status = 'APPROVED'
+                GROUP BY user_id, date
+            ), requests AS (
+                SELECT user_id, date, array_agg(DISTINCT request_type) AS types,
+                       MAX(late_minutes) FILTER (WHERE request_type = 'LATE') AS minutes
+                FROM tk_leave_requests WHERE group_id = $1 AND date BETWEEN $2 AND $3
+                  AND status = 'APPROVED' AND request_type IN ('FULL_DAY','HALF_DAY_AM','HALF_DAY_PM','LATE')
+                GROUP BY user_id, date
+            )
+            SELECT u.id AS user_id, u.full_name, d.day::date::text AS date, s.shift_type,
+                   to_char(p.arrival AT TIME ZONE 'Asia/Ho_Chi_Minh','HH24:MI') AS arrival,
+                   to_char(p.departure AT TIME ZONE 'Asia/Ho_Chi_Minh','HH24:MI') AS departure,
+                   r.types, r.minutes, g.telegram_group_id, gs.attendance_policy, gs.shift_1_time,
+                   gs.shift_2_time, gs.marketing_checkin_deadline, gs.marketing_sunday_checkin_deadline,
+                   gs.checkout_min_time
+            FROM employees u JOIN telegram_groups g ON g.id = $1
+            CROSS JOIN generate_series($2::date::timestamp,$3::date::timestamp,'1 day') d(day)
+            LEFT JOIN group_settings gs ON gs.telegram_group_id = g.telegram_group_id
+            LEFT JOIN tk_schedules s ON s.group_id = $1 AND s.user_id = u.id AND s.date = d.day
+            LEFT JOIN punches p ON p.user_id = u.id AND p.date = d.day
+            LEFT JOIN requests r ON r.user_id = u.id AND r.date = d.day
+            WHERE (u.group_id = $1 AND u.is_active) OR s.user_id IS NOT NULL
+               OR p.user_id IS NOT NULL OR r.user_id IS NOT NULL
+            ORDER BY u.full_name, d.day
         `, [groupId, fromDate, toDate]);
         return result.rows;
     }
@@ -136,7 +168,7 @@ export function createAttendanceRepository({ pool }) {
 
     return {
         listGroups, listEmployeesOfDay, weeklyStats, exportRowsOfDay,
-        findGroupSchedulesForRange, findLatePenaltiesInRange,
+        findGroupSchedulesForRange, findLatePenaltiesInRange, findTeamWeek,
         findExportEmployees, findSchedulesOfDate, findAllowedGroupIds
     };
 }

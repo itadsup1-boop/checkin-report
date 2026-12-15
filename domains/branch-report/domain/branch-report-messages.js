@@ -275,6 +275,7 @@ export function buildDailySummaryMessage({
     // 1. Tổng hợp toàn cơ sở hôm nay
     lines.push('<b>1. TOÀN CS — HÔM NAY</b>');
     lines.push(...formatCompactMetricsBlock(aggregate?.staffTotals || {}, staffFields));
+    if (aggregate?.phoneCounts) lines.push('<i>Tổng đón tính theo SĐT riêng biệt trong kỳ. Bảng nhân sự ghi phần công từng người.</i>');
 
     // 2. Báo cáo cộng dồn tháng toàn cơ sở
     const monthlyLines = formatCompactMonthlyBlock(monthlyAutoSummary);

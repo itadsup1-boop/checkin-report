@@ -7,9 +7,28 @@
  * - TUYỆT ĐỐI KHÔNG ghi/sửa/xóa lên bất kỳ bảng `tk_*` hay `employees.is_active` nào.
  */
 
-import { normalizeConfig } from '../../domain/branch-report-rules.js';
+import { normalizeConfig, branchPhoneCounts } from '../../domain/branch-report-rules.js';
 import { sameTelegramEmployeeSql } from '../../../timekeep/infrastructure/postgres/sibling-employee-sql.js';
 import { maskCustomerPhone } from '../../../../packages/shared/mask-phone.js';
+
+export async function getBranchPhoneCounts(pool, telegramGroupId, start, end) {
+    const { rows } = await pool.query(`
+        WITH linked AS (
+            SELECT id FROM public.telegram_groups
+            WHERE sync_routing->>'sales_group_id' = $1 AND is_active AND NOT COALESCE(is_deleted, false)
+        )
+        SELECT to_char(r.record_date, 'YYYY-MM-DD') AS day, r.phone, r.customer_type, r.tour_type
+        FROM linked g LEFT JOIN public.customer_records r ON r.group_id = g.id
+          AND r.record_date <= $2::date AND r.approval_status IS DISTINCT FROM 'REJECTED'
+          AND coalesce(r.workflow_stage,'') NOT IN ('DELETED','BONG')`, [String(telegramGroupId), end]);
+    if (!rows.length) return null;
+    const records = rows.filter(r => r.day);
+    const monthStart = end.slice(0, 7) + '-01';
+    return {
+        range: branchPhoneCounts(records, start, end),
+        month: branchPhoneCounts(records, monthStart, end)
+    };
+}
 
 export function createBranchReportRepository({ pool }) {
     async function findActiveBranchReportGroups() {
@@ -837,7 +856,8 @@ export function createBranchReportRepository({ pool }) {
         if (!tgId || !reportDate) return { totals: { don_moi: 0, don_cu: 0, khach_bong: 0, ds_moi: 0, ds_cu: 0, ds_tong: 0, bill_tong: 0, debt_tong: 0 }, by_staff: [] };
         const linkedRes = await pool.query(
             `SELECT id FROM public.telegram_groups
-             WHERE telegram_group_id = $1 OR sync_routing->>'sales_group_id' = $1`,
+             WHERE (telegram_group_id = $1 OR sync_routing->>'sales_group_id' = $1)
+               AND is_active AND NOT COALESCE(is_deleted, false)`,
             [tgId]
         );
         const groupIds = linkedRes.rows.map(r => r.id);
@@ -859,12 +879,13 @@ export function createBranchReportRepository({ pool }) {
                 [groupIds, reportDate]
             ),
             pool.query(
-                `SELECT DISTINCT right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 5) AS phone_tail
+                `SELECT DISTINCT phone, right(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g'), 5) AS phone_tail
                  FROM public.customer_records
                  WHERE group_id = ANY($1::uuid[])
                    AND record_date < $2::date
-                   AND workflow_stage IS DISTINCT FROM 'DELETED'
-                   AND length(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g')) >= 5`,
+                   AND coalesce(workflow_stage,'') NOT IN ('DELETED','BONG')
+                   AND approval_status IS DISTINCT FROM 'REJECTED'
+                   AND length(regexp_replace(COALESCE(phone, ''), '[^0-9]', '', 'g')) >= 4`,
                 [groupIds, reportDate]
             )
         ]);
@@ -935,10 +956,14 @@ export function createBranchReportRepository({ pool }) {
         }
         for (const visit of visitByKey.values()) {
             if (visit.isBong) totals.khach_bong += 1;
-            else if (visit.isOld) totals.don_cu += 1;
-            else totals.don_moi += 1;
         }
-        totals.tong_khach = totals.don_moi + totals.don_cu;
+        const counts = branchPhoneCounts([
+            ...histRes.rows.map(r => ({ day: '', phone: r.phone || r.phone_tail })),
+            ...recRes.rows.map(r => ({ ...r, day: reportDate }))
+        ], reportDate, reportDate);
+        totals.don_moi = counts.newC;
+        totals.don_cu = counts.oldC;
+        totals.tong_khach = counts.totalC;
         return {
             totals,
             by_staff: [...staffMap.values()].sort((a, b) => b.ds_tong - a.ds_tong)
@@ -947,6 +972,7 @@ export function createBranchReportRepository({ pool }) {
 
     return {
         findActiveBranchReportGroups,
+        getBranchPhoneCounts: (id, start, end) => getBranchPhoneCounts(pool, id, start, end),
         findGroupByTelegramId,
         getConfig,
         saveConfig,

@@ -328,8 +328,50 @@ export function validateSupplementValues({ rawValues = {}, supplementFields = []
 /**
  * Cộng gộp toàn bộ báo cáo nhân viên trong ngày + dữ liệu bổ sung của Admin.
  */
+// Một số chỉ thuộc một nhóm mới/cũ trong kỳ, theo lần đón đầu tiên.
+export function branchPhoneCounts(records, start, end) {
+    const normalize = phone => String(phone || '').replace(/\D/g, '').replace(/^(?:84|0)(\d{9})$/, '$1');
+    const rows = records.filter(r => r.day <= end && !['DELETED','BONG'].includes(r.workflow_stage) &&
+        r.approval_status !== 'REJECTED').map(r => ({ ...r, digits: normalize(r.phone) }));
+    const suffixes = new Map();
+    for (const { digits } of rows) {
+        if (digits.length < 9) continue;
+        for (let n = 4; n <= 8; n++) {
+            const tail = digits.slice(-n);
+            if (!suffixes.has(tail)) suffixes.set(tail, digits);
+            else if (suffixes.get(tail) !== digits) suffixes.set(tail, null);
+        }
+    }
+    const seenBefore = new Set();
+    const visits = new Map();
+    let unresolved = 0;
+    for (const r of rows) {
+        let key = r.digits;
+        if (key.length < 9 && suffixes.has(key)) key = suffixes.get(key);
+        if (!key || key.length < 4 || /^0+$/.test(key)) {
+            if (r.day >= start) unresolved++;
+            continue;
+        }
+        if (r.day < start) {
+            seenBefore.add(key);
+            continue;
+        }
+        const old = r.customer_type === 'OLD' || ['KC','TTCN'].includes(r.tour_type);
+        const first = visits.get(key);
+        if (!first || r.day < first.day) visits.set(key, { day: r.day, old });
+        else if (r.day === first.day && old) first.old = true;
+    }
+    let oldC = 0, partial = 0;
+    for (const [key, first] of visits) {
+        if (first.old || seenBefore.has(key)) oldC++;
+        if (key.length < 9) partial++;
+    }
+    return { newC: visits.size - oldC, oldC, totalC: visits.size, unresolved, partial };
+}
+
 export function aggregateBranchSummary({
     reports = [],
+    phoneCounts = null,
     supplement = null,
     staffFields = DEFAULT_STAFF_FIELDS,
     supplementFields = []
@@ -356,6 +398,11 @@ export function aggregateBranchSummary({
         totalDs += Number(computed.tong_ds ?? ((Number(vals.ds_moi) || 0) + (Number(vals.ds_cu) || 0)));
     }
 
+    if (phoneCounts) {
+        totalDon = phoneCounts.totalC;
+        staffTotals.don_moi = phoneCounts.newC;
+        staffTotals.don_cu = phoneCounts.oldC;
+    }
     const supplementValues = supplement?.supplement_values || {};
     const supplementItems = supplementFields
         .filter(f => f.visible !== false)
@@ -368,6 +415,7 @@ export function aggregateBranchSummary({
 
     return {
         reportCount: reports.length,
+        ...(phoneCounts ? { phoneCounts } : {}),
         staffTotals,
         totalDon,
         totalDs,

@@ -7,6 +7,7 @@
  */
 
 import { prepareConsolidatedTeamData } from '../domain/telesale-messages.js';
+import { getBranchPhoneCounts } from '../../branch-report/infrastructure/postgres/branch-report-repository.js';
 
 const DEFAULT_LEAD_SHARE_SHEET_ID = '1kb3wyvfLGyU7AScGAvMRiSMZq8pvWVSkPNJJhdj9VHs';
 
@@ -113,7 +114,7 @@ export function createUnifiedReportAggregator({
         const groupId = String(telegramGroupId);
 
         const monthKey = vn.dateStr.slice(0, 7);
-        const [todayRes, monthRes, kpiRes] = await Promise.all([
+        const [todayRes, monthRes, kpiRes, phones] = await Promise.all([
             pool.query(
                 `SELECT COALESCE(e.full_name, r.staff_name, 'Nhân sự') AS name,
                         COALESCE(NULLIF(r.form_values->>'don_moi', '')::numeric, 0) AS new_c,
@@ -161,7 +162,8 @@ export function createUnifiedReportAggregator({
                  LEFT JOIN employees e ON k.telegram_id = e.telegram_id
                  WHERE k.telegram_group_id = $1 AND k.month_key = $2`,
                 [groupId, monthKey]
-            ).catch(() => ({ rows: [] }))
+            ).catch(() => ({ rows: [] })),
+            getBranchPhoneCounts(pool, groupId, vn.dateStr, vn.dateStr)
         ]);
 
         const kpiByName = new Map();
@@ -171,8 +173,9 @@ export function createUnifiedReportAggregator({
         }
 
         const summarize = (rows, includeKpi = false) => {
-            const newC = round1(rows.reduce((s, r) => s + Number(r.new_c || 0), 0));
-            const oldC = round1(rows.reduce((s, r) => s + Number(r.old_c || 0), 0));
+            const counts = includeKpi ? phones?.month : phones?.range;
+            const newC = counts?.newC ?? round1(rows.reduce((s, r) => s + Number(r.new_c || 0), 0));
+            const oldC = counts?.oldC ?? round1(rows.reduce((s, r) => s + Number(r.old_c || 0), 0));
             const newRev = rows.reduce((s, r) => s + Number(r.new_rev || 0), 0);
             const oldRev = rows.reduce((s, r) => s + Number(r.old_rev || 0), 0);
             const totalRev = rows.reduce((s, r) => s + Number(r.tot_rev || 0), 0);
@@ -205,6 +208,7 @@ export function createUnifiedReportAggregator({
                 newC,
                 oldC,
                 totalC: round1(newC + oldC),
+                phoneCounts: counts,
                 newRev,
                 oldRev,
                 totalRev,
